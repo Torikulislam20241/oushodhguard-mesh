@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   MapPin,
   Droplets,
   Clock,
   CheckCircle2,
   PackageCheck,
-  Navigation,
   ShieldCheck,
   Radio,
   AlertCircle,
@@ -16,6 +15,10 @@ import {
   SAFE_BLOOD_5_TESTS,
 } from '../data/mockPharmaciesAndBlood';
 import { BloodBankNode, PharmacyStockNode } from '../types';
+
+interface Screen4EmergencyMeshProps {
+  initialMedicineFilter?: string;
+}
 
 const MEDICINE_FILTERS = [
   'Mixtard 30/70',
@@ -33,12 +36,22 @@ const BLOOD_COMPONENTS = [
   'AB- Packed RBC',
 ];
 
-export const Screen4EmergencyMesh: React.FC = () => {
+const formatCountdown = (seconds: number) => {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+};
+
+export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
+  initialMedicineFilter = 'Mixtard 30/70',
+}) => {
   const [activeTab, setActiveTab] = useState<'stock' | 'blood'>('stock');
-  const [selectedMedicine, setSelectedMedicine] = useState<string>('Mixtard 30/70');
+  const [selectedMedicine, setSelectedMedicine] = useState<string>(initialMedicineFilter);
   const [radiusKm, setRadiusKm] = useState<number>(3.0);
   const [selectedPharmacy, setSelectedPharmacy] = useState<PharmacyStockNode>(MOCK_PHARMACIES[1]);
-  const [reservedIds, setReservedIds] = useState<Record<string, { token: string; qty: number }>>({});
+  const [reservedHolds, setReservedHolds] = useState<
+    Record<string, { token: string; qty: number; secondsLeft: number }>
+  >({});
 
   // Blood SOS State
   const [selectedBloodComponent, setSelectedBloodComponent] = useState<string>('O+ Platelet Apheresis');
@@ -52,40 +65,90 @@ export const Screen4EmergencyMesh: React.FC = () => {
   });
   const [sosBroadcasted, setSosBroadcasted] = useState<boolean>(false);
 
+  useEffect(() => {
+    setSelectedMedicine(initialMedicineFilter);
+  }, [initialMedicineFilter]);
+
+  // Live ticking 30-min reserve countdown
+  useEffect(() => {
+    const hasActiveHold = Object.keys(reservedHolds).length > 0;
+    if (!hasActiveHold) return;
+    const timer = setInterval(() => {
+      setReservedHolds((prev) => {
+        const next: typeof prev = {};
+        for (const [key, val] of Object.entries(prev)) {
+          if (val.secondsLeft > 1) {
+            next[key] = { ...val, secondsLeft: val.secondsLeft - 1 };
+          }
+        }
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [Object.keys(reservedHolds).length]);
+
   const matchingPharmacies = MOCK_PHARMACIES.filter((ph) => {
     const item = ph.inventory[selectedMedicine];
-    const reserved = reservedIds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
+    const reserved = reservedHolds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
     const effectiveQty = (item?.qty ?? 0) - reserved;
-    return ph.id !== 'ph-current' && ph.distanceKm <= radiusKm && effectiveQty > 0;
+    return ph.id !== 'ph-current' && ph.distanceKm <= radiusKm && effectiveQty >= 0 && (item?.qty ?? 0) > 0;
   }).sort((a, b) => a.distanceKm - b.distanceKm);
+
+  // Sync selectedPharmacy cleanly when filters change
+  useEffect(() => {
+    if (
+      matchingPharmacies.length > 0 &&
+      !matchingPharmacies.some((p) => p.id === selectedPharmacy.id)
+    ) {
+      setSelectedPharmacy(matchingPharmacies[0]);
+    }
+  }, [selectedMedicine, radiusKm]);
 
   const matchingBloodBanks = MOCK_BLOOD_BANKS.filter(
     (bb) => (bb.availableComponents[selectedBloodComponent] ?? 0) > 0
   ).sort((a, b) => a.distanceKm - b.distanceKm);
 
+  useEffect(() => {
+    if (
+      matchingBloodBanks.length > 0 &&
+      !matchingBloodBanks.some((b) => b.id === selectedBloodNode.id)
+    ) {
+      setSelectedBloodNode(matchingBloodBanks[0]);
+    }
+  }, [selectedBloodComponent]);
+
   const allFiveTestsVerified = SAFE_BLOOD_5_TESTS.every((t) => checkedScreeningTests[t.id]);
 
   const handleReserve30Min = (ph: PharmacyStockNode) => {
     const key = `${ph.id}:${selectedMedicine}`;
-    if (reservedIds[key]) return;
+    if (reservedHolds[key]) return;
     const token = `OGM-${Math.floor(1000 + Math.random() * 8999)}`;
-    setReservedIds((prev) => ({
+    setReservedHolds((prev) => ({
       ...prev,
-      [key]: { token, qty: 1 },
+      [key]: { token, qty: 1, secondsLeft: 30 * 60 },
     }));
+  };
+
+  const handleCancelHold = (ph: PharmacyStockNode) => {
+    const key = `${ph.id}:${selectedMedicine}`;
+    setReservedHolds((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   return (
     <div className="space-y-5">
-      {/* Sub-tab Switcher (Sec 2.2 Exact Fit) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      {/* Header & Sub-Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div>
-          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-teal-700">
-            AETHERMIND Sec 2.2 Exact Fit • Simulated PostGIS Spatial Mesh
-          </span>
-          <h2 className="text-base font-extrabold text-slate-900">
-            Hyperlocal Emergency Medicine Stock (2–5 km) &amp; Urgent Blood SOS Router
+          <h2 className="text-base font-extrabold text-slate-900 sm:text-lg">
+            Step 4: Live Nearby Pharmacy Stock &amp; Urgent Blood SOS
           </h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Reserve out-of-stock critical medicines within 2–5 km or broadcast an urgent screened blood request.
+          </p>
         </div>
 
         <div className="inline-flex rounded-xl bg-slate-100 p-1">
@@ -99,7 +162,7 @@ export const Screen4EmergencyMesh: React.FC = () => {
             }`}
           >
             <MapPin className="h-3.5 w-3.5" />
-            <span>Live Pharmacy Stock Mesh</span>
+            <span>Nearby Medicine Stock</span>
           </button>
           <button
             type="button"
@@ -111,15 +174,15 @@ export const Screen4EmergencyMesh: React.FC = () => {
             }`}
           >
             <Droplets className="h-3.5 w-3.5" />
-            <span>Urgent Blood SOS Bridge</span>
+            <span>Urgent Blood SOS</span>
           </button>
         </div>
       </div>
 
       {activeTab === 'stock' ? (
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Interactive Spatial Map + Filter Controls */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-7">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Interactive Map + Filters */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
                 {MEDICINE_FILTERS.map((med) => (
@@ -151,9 +214,7 @@ export const Screen4EmergencyMesh: React.FC = () => {
               </div>
             </div>
 
-            {/* Interactive Dhaka Neighborhood Mesh Map */}
             <div className="relative h-[340px] w-full overflow-hidden rounded-xl border border-slate-200 bg-[#edf5f3]">
-              {/* Stylized Dhaka Street & Lake Grid SVG */}
               <svg viewBox="0 0 100 100" className="absolute inset-0 h-full w-full" preserveAspectRatio="none">
                 <defs>
                   <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse">
@@ -161,7 +222,6 @@ export const Screen4EmergencyMesh: React.FC = () => {
                   </pattern>
                 </defs>
                 <rect width="100" height="100" fill="url(#grid)" />
-                {/* Hatirjheel / Gulshan Lake water accent */}
                 <path
                   d="M 10 85 Q 35 65 55 58 T 90 25"
                   fill="none"
@@ -169,11 +229,9 @@ export const Screen4EmergencyMesh: React.FC = () => {
                   strokeWidth="4.5"
                   opacity="0.7"
                 />
-                {/* Major Dhaka Roads (Badda Link / Progoti Sarani) */}
                 <path d="M 48 0 L 54 100" stroke="#ffffff" strokeWidth="2.4" />
                 <path d="M 0 48 L 100 32" stroke="#ffffff" strokeWidth="1.8" />
                 <path d="M 18 15 L 82 82" stroke="#ffffff" strokeWidth="1.3" strokeDasharray="2 1" />
-                {/* Search Radius Circle */}
                 <circle
                   cx="50"
                   cy="50"
@@ -185,12 +243,10 @@ export const Screen4EmergencyMesh: React.FC = () => {
                 />
               </svg>
 
-              {/* Area Labels */}
-              <span className="absolute left-3 top-2 rounded bg-white/85 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
-                Dhaka PostGIS Radius ({radiusKm.toFixed(1)} km) • Merul Badda → Gulshan → Rampura
+              <span className="absolute left-3 top-2 rounded bg-white/90 px-2 py-0.5 text-[11px] font-bold text-slate-600 shadow-sm">
+                Merul Badda → Gulshan → Rampura ({radiusKm.toFixed(1)} km)
               </span>
 
-              {/* Origin Pharmacy (Your Counter) */}
               <div
                 style={{ left: '50%', top: '50%' }}
                 className="absolute -translate-x-1/2 -translate-y-1/2"
@@ -201,15 +257,14 @@ export const Screen4EmergencyMesh: React.FC = () => {
                     YOU
                   </div>
                   <span className="mt-0.5 whitespace-nowrap rounded bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                    Al-Madina (Stockout)
+                    Your Pharmacy
                   </span>
                 </div>
               </div>
 
-              {/* Nearby Participating Pharmacies */}
               {MOCK_PHARMACIES.filter((p) => p.id !== 'ph-current').map((ph) => {
                 const item = ph.inventory[selectedMedicine];
-                const reservedQty = reservedIds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
+                const reservedQty = reservedHolds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
                 const qty = Math.max(0, (item?.qty ?? 0) - reservedQty);
                 const inRange = ph.distanceKm <= radiusKm;
                 const isSelected = selectedPharmacy.id === ph.id;
@@ -225,7 +280,7 @@ export const Screen4EmergencyMesh: React.FC = () => {
                     } ${!inRange ? 'opacity-40' : ''}`}
                   >
                     <div
-                      className={`flex items-center gap-1 rounded-full border-2 border-white px-2 py-1 text-[10px] font-extrabold shadow-md ${
+                      className={`flex items-center gap-1 whitespace-nowrap rounded-full border-2 border-white px-2.5 py-1 text-[10px] font-extrabold shadow-md ${
                         qty > 0
                           ? isSelected
                             ? 'bg-emerald-700 text-white ring-2 ring-emerald-400'
@@ -233,38 +288,32 @@ export const Screen4EmergencyMesh: React.FC = () => {
                           : 'bg-slate-400 text-white'
                       }`}
                     >
-                      <span>{qty > 0 ? `${qty} left` : '0'}</span>
-                      <span className="font-mono text-[9px] opacity-90">{ph.distanceKm}km</span>
+                      <span>{qty > 0 ? `${qty} left` : 'Out'}</span>
+                      <span className="font-mono text-[9px] opacity-90">{ph.distanceKm} km</span>
                     </div>
                   </button>
                 );
               })}
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-              <span>
-                Showing <strong>{matchingPharmacies.length} verified pharmacies</strong> with live{' '}
-                <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km.
-              </span>
-              <span className="font-mono text-[11px] font-semibold text-teal-700">
-                4% Hyperlocal Emergency Commission Model
-              </span>
-            </div>
+            <p className="mt-3 text-xs text-slate-600">
+              Showing <strong>{matchingPharmacies.length} pharmacies</strong> holding{' '}
+              <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km.
+            </p>
           </div>
 
-          {/* Right List + 30-Min Reserve Card */}
+          {/* Right List + Live Reserve Countdown */}
           <div className="space-y-3 lg:col-span-5">
             {matchingPharmacies.length === 0 ? (
               <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-xs text-amber-900">
-                No pharmacies hold <strong>{selectedMedicine}</strong> within {radiusKm} km. Expand radius to 5.0 km above.
+                No pharmacies hold <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km. Try increasing radius to 5.0 km.
               </div>
             ) : (
               matchingPharmacies.map((ph) => {
                 const item = ph.inventory[selectedMedicine];
                 const resKey = `${ph.id}:${selectedMedicine}`;
-                const reserved = reservedIds[resKey];
-                const remainingQty = (item?.qty ?? 0) - (reserved?.qty ?? 0);
-                const feeBdt = Math.round((item?.priceBdt ?? 0) * 0.04);
+                const reserved = reservedHolds[resKey];
+                const remainingQty = Math.max(0, (item?.qty ?? 0) - (reserved?.qty ?? 0));
 
                 return (
                   <div
@@ -281,20 +330,22 @@ export const Screen4EmergencyMesh: React.FC = () => {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="text-sm font-extrabold text-slate-900">{ph.name}</h3>
                           {ph.isModelPharmacy && (
-                            <span className="rounded bg-teal-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-teal-800 ring-1 ring-teal-200">
+                            <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800 ring-1 ring-teal-200">
                               DGDA Model
                             </span>
                           )}
                         </div>
                         <p className="mt-0.5 text-xs text-slate-500">
-                          {ph.area} • {ph.openHours} • {ph.dgdaLicense}
+                          {ph.area} • {ph.openHours}
                         </p>
                       </div>
                       <div className="shrink-0 text-right">
                         <span className="whitespace-nowrap font-mono text-xs font-extrabold text-teal-700">
                           {ph.distanceKm} km
                         </span>
-                        <p className="whitespace-nowrap font-mono text-[10px] text-slate-500">~{ph.etaMinutes} min</p>
+                        <p className="whitespace-nowrap font-mono text-[10px] text-slate-500">
+                          ~{ph.etaMinutes} min
+                        </p>
                       </div>
                     </div>
 
@@ -302,16 +353,28 @@ export const Screen4EmergencyMesh: React.FC = () => {
                       <div>
                         <span className="font-bold text-slate-800">{item.brand}</span>
                         <span className="ml-2 font-mono font-bold text-emerald-700">
-                          {remainingQty} {item.unit} live
+                          {remainingQty} {item.unit}
                         </span>
                         <span className="ml-2 font-mono text-slate-500">৳{item.priceBdt}</span>
                       </div>
 
                       {reserved ? (
-                        <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-mono text-[11px] font-bold text-white">
-                          <PackageCheck className="h-3.5 w-3.5" />
-                          30m Hold #{reserved.token}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-mono text-[11px] font-bold text-white">
+                            <PackageCheck className="h-3.5 w-3.5" />
+                            #{reserved.token} • {formatCountdown(reserved.secondsLeft)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCancelHold(ph);
+                            }}
+                            className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"
@@ -322,23 +385,20 @@ export const Screen4EmergencyMesh: React.FC = () => {
                           className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-teal-800"
                         >
                           <Clock className="h-3.5 w-3.5" />
-                          30-Min Reserve &amp; Runner
+                          <span>30-Min Reserve</span>
                         </button>
                       )}
                     </div>
 
                     {item.shortExpiryAlert && (
-                      <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1 font-mono text-[10px] font-semibold text-amber-900">
-                        Short-Expiry Redistribution: {item.shortExpiryAlert}
+                      <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900">
+                        Short-Expiry Alert: {item.shortExpiryAlert}
                       </p>
                     )}
 
                     {reserved && (
-                      <p className="mt-2 flex items-center justify-between text-[11px] text-emerald-800">
-                        <span className="font-semibold">
-                          Runner dispatched via {ph.phoneMask} • 30:00 countdown active
-                        </span>
-                        <span className="font-mono">4% mesh fee: ৳{feeBdt}</span>
+                      <p className="mt-2 text-[11px] font-semibold text-emerald-800">
+                        Stock held for 30 minutes • Pickup/runner alert sent to {ph.phoneMask}
                       </p>
                     )}
                   </div>
@@ -348,26 +408,26 @@ export const Screen4EmergencyMesh: React.FC = () => {
           </div>
         </div>
       ) : (
-        /* Urgent Blood SOS Bridge Tab */
-        <div className="grid gap-5 lg:grid-cols-12">
-          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-7">
+        /* Urgent Blood SOS Bridge */
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  Urgent Blood &amp; Platelet SOS Broadcaster (402 Blood Centers Model)
+                  Urgent Blood &amp; Platelet SOS Broadcaster
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Addressing Bangladesh&apos;s 41% district blood bank shortage &amp; 31% voluntary donor gap
+                  Locate screened units at nearby blood banks and voluntary donor clusters.
                 </p>
               </div>
-              <span className="rounded-full bg-rose-100 px-2.5 py-0.5 font-mono text-[10px] font-bold text-rose-800">
-                Voluntary / Non-Remunerated
+              <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
+                Voluntary Only
               </span>
             </div>
 
             <div>
               <label className="text-xs font-bold text-slate-700">
-                Required Blood Group &amp; Component:
+                Select Blood Group &amp; Component:
               </label>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {BLOOD_COMPONENTS.map((comp) => (
@@ -390,7 +450,6 @@ export const Screen4EmergencyMesh: React.FC = () => {
               </div>
             </div>
 
-            {/* Matching Blood Banks & Voluntary Donor Nodes */}
             <div className="space-y-2.5">
               {matchingBloodBanks.map((bb) => {
                 const units = bb.availableComponents[selectedBloodComponent] ?? 0;
@@ -398,7 +457,10 @@ export const Screen4EmergencyMesh: React.FC = () => {
                 return (
                   <div
                     key={bb.id}
-                    onClick={() => setSelectedBloodNode(bb)}
+                    onClick={() => {
+                      setSelectedBloodNode(bb);
+                      setSosBroadcasted(false);
+                    }}
                     className={`cursor-pointer rounded-xl border p-3.5 transition ${
                       active
                         ? 'border-rose-500 bg-rose-50/60 ring-2 ring-rose-400/20'
@@ -407,9 +469,9 @@ export const Screen4EmergencyMesh: React.FC = () => {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-extrabold text-slate-900">{bb.name}</span>
-                          <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600 ring-1 ring-slate-200">
+                          <span className="rounded bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 ring-1 ring-slate-200">
                             {bb.type}
                           </span>
                         </div>
@@ -417,12 +479,12 @@ export const Screen4EmergencyMesh: React.FC = () => {
                           {bb.area} • {bb.lastScreenedAt}
                         </p>
                       </div>
-                      <div className="text-right">
-                        <span className="rounded-md bg-rose-600 px-2 py-0.5 font-mono text-xs font-extrabold text-white">
+                      <div className="shrink-0 text-right">
+                        <span className="whitespace-nowrap rounded-md bg-rose-600 px-2 py-0.5 font-mono text-xs font-extrabold text-white">
                           {units} Units
                         </span>
-                        <p className="mt-1 font-mono text-[10px] text-slate-500">
-                          {bb.distanceKm} km • ~{bb.responseEtaMin}m
+                        <p className="mt-1 whitespace-nowrap font-mono text-[10px] text-slate-500">
+                          {bb.distanceKm} km • ~{bb.responseEtaMin} min
                         </p>
                       </div>
                     </div>
@@ -432,8 +494,7 @@ export const Screen4EmergencyMesh: React.FC = () => {
             </div>
           </div>
 
-          {/* Safe Blood Transfusion Act 2002 Mandatory 5-Test Checklist */}
-          <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-5">
             <div>
               <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
                 <ShieldCheck className="h-5 w-5 text-emerald-700" />
@@ -442,7 +503,7 @@ export const Screen4EmergencyMesh: React.FC = () => {
                     Safe Blood Transfusion Act, 2002 Gate
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Mandatory 5-Test TTI Screening Checklist before dispatch
+                    Mandatory 5-test TTI screening verification before dispatch
                   </p>
                 </div>
               </div>
@@ -463,12 +524,13 @@ export const Screen4EmergencyMesh: React.FC = () => {
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={(e) =>
+                          onChange={(e) => {
                             setCheckedScreeningTests((prev) => ({
                               ...prev,
                               [test.id]: e.target.checked,
-                            }))
-                          }
+                            }));
+                            setSosBroadcasted(false);
+                          }}
                           className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                         />
                         <div>
@@ -481,7 +543,7 @@ export const Screen4EmergencyMesh: React.FC = () => {
                           checked ? 'text-emerald-700' : 'text-rose-700'
                         }`}
                       >
-                        {checked ? 'NEGATIVE / VERIFIED' : 'REQUIRED'}
+                        {checked ? 'VERIFIED' : 'REQUIRED'}
                       </span>
                     </label>
                   );
@@ -493,20 +555,29 @@ export const Screen4EmergencyMesh: React.FC = () => {
               {!allFiveTestsVerified && (
                 <div className="flex items-center gap-2 rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-800 ring-1 ring-rose-200">
                   <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>All 5 statutory TTI tests must be verified under Safe Blood Transfusion Act, 2002.</span>
+                  <span>Verify all 5 statutory screening tests before broadcasting.</span>
                 </div>
               )}
 
               {sosBroadcasted ? (
                 <div className="rounded-xl border border-emerald-400 bg-emerald-50 p-3.5 text-xs text-emerald-950">
-                  <div className="flex items-center gap-2 font-extrabold">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                    <span>Urgent Blood SOS Broadcast Active (#SOS-BD-3092)</span>
+                  <div className="flex items-center justify-between font-extrabold">
+                    <span className="flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                      SOS Active (#SOS-BD-3092)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSosBroadcasted(false)}
+                      className="text-[11px] font-bold text-emerald-800 underline"
+                    >
+                      Cancel
+                    </button>
                   </div>
                   <p className="mt-1 text-emerald-800">
-                    Routed <strong>{selectedBloodComponent}</strong> request to{' '}
+                    Request sent for <strong>{selectedBloodComponent}</strong> to{' '}
                     <strong>{selectedBloodNode.name}</strong> ({selectedBloodNode.distanceKm} km, ETA ~
-                    {selectedBloodNode.responseEtaMin} min) with verified 5-test TTI certificate.
+                    {selectedBloodNode.responseEtaMin} min).
                   </p>
                 </div>
               ) : (
@@ -516,21 +587,16 @@ export const Screen4EmergencyMesh: React.FC = () => {
                   onClick={() => setSosBroadcasted(true)}
                   className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-xs font-extrabold transition ${
                     allFiveTestsVerified
-                      ? 'bg-rose-600 text-white shadow-md shadow-rose-600/20 hover:bg-rose-700'
+                      ? 'bg-rose-600 text-white shadow-sm hover:bg-rose-700'
                       : 'cursor-not-allowed bg-slate-200 text-slate-400'
                   }`}
                 >
                   <Radio className="h-4 w-4" />
                   <span>
-                    Broadcast Urgent {selectedBloodComponent} SOS ({selectedBloodNode.distanceKm} km)
+                    Broadcast {selectedBloodComponent} SOS ({selectedBloodNode.distanceKm} km)
                   </span>
                 </button>
               )}
-
-              <p className="flex items-center justify-center gap-1 text-[10px] text-slate-500">
-                <Navigation className="h-3 w-3" />
-                Zero commercial blood brokerage — 100% compliant voluntary routing.
-              </p>
             </div>
           </div>
         </div>

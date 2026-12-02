@@ -381,6 +381,13 @@ export const MOCK_PRESCRIPTIONS: PrescriptionScenario[] = [
         isAntibiotic: true,
         localStockStatus: 'In Stock',
         localStockQty: 110,
+        genericAlternative: {
+          brandName: 'Ciprox 500mg',
+          manufacturer: 'Opsonin Pharma Ltd.',
+          unitMrpBdt: 10.5,
+          dgdaRegNo: 'DGDA-DAR-082-319',
+          savingsPercent: 30.0,
+        },
         dosage: {
           morning: 1,
           noon: 0,
