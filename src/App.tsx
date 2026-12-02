@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MOCK_PRESCRIPTIONS } from './data/mockPrescriptions';
-import { ConsentAuditEntry, PrescriptionScenario, ScreenId } from './types';
+import {
+  BD_DRUG_CATALOG,
+  CatalogDrugItem,
+  evaluateDeterministicDDIs,
+} from './data/bdDrugCatalog';
+import {
+  ConsentAuditEntry,
+  DecodedMedicineLine,
+  PrescriptionScenario,
+  ScreenId,
+} from './types';
 import { HeaderShell } from './components/HeaderShell';
 import { Screen1Scanner } from './components/Screen1Scanner';
 import { Screen2ClinicalSafety } from './components/Screen2ClinicalSafety';
@@ -8,16 +18,55 @@ import { Screen3BanglaDosage } from './components/Screen3BanglaDosage';
 import { Screen4EmergencyMesh } from './components/Screen4EmergencyMesh';
 import { ComplianceInfoModal } from './components/ComplianceInfoModal';
 
+function buildBanglaScript(lines: DecodedMedicineLine[]): string {
+  if (lines.length === 0) {
+    return 'আপনার প্রেসক্রিপশনে এখনো কোনো ওষুধ যোগ করা হয়নি।';
+  }
+  const parts = lines.map((l) => {
+    const times: string[] = [];
+    if (l.dosage.morning > 0) times.push(`সকালে ${l.dosage.morning}টি`);
+    if (l.dosage.noon > 0) times.push(`দুপুরে ${l.dosage.noon}টি`);
+    if (l.dosage.night > 0) times.push(`রাতে ${l.dosage.night}টি`);
+    const schedule = times.length > 0 ? times.join(', ') : 'চিকিৎসকের পরামর্শ অনুযায়ী';
+    return `${l.resolvedBrand} (${l.dosage.mealRuleBn}): ${schedule}, ${l.dosage.durationDays} দিন।`;
+  });
+  return `আসসালামু আলাইকুম। আপনার প্রেসক্রিপশন অনুযায়ী ডোজ নির্দেশনা: ${parts.join(' ')}`;
+}
+
 export function App() {
   const [activeScreen, setActiveScreen] = useState<ScreenId>('scanner');
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>(MOCK_PRESCRIPTIONS[0].id);
+  const [customModeActive, setCustomModeActive] = useState<boolean>(false);
+  const [customLines, setCustomLines] = useState<DecodedMedicineLine[]>([
+    {
+      id: 'custom-1',
+      lineNumber: 1,
+      bbox: { top: 40, left: 10, width: 78, height: 11 },
+      handwrittenHint: 'Tab. Clopid 75mg',
+      rawTrOcrText: 'Tab. Clopid 75mg',
+      resolvedBrand: 'Clopid 75mg',
+      genericName: 'Clopidogrel Bisulfate',
+      strength: '75 mg',
+      manufacturer: 'Drug International Ltd.',
+      unitMrpBdt: 12.0,
+      quantityUnits: 30,
+      confidence: 0.99,
+      enginePath: 'TrOCR + MedEx Fuzzy',
+      awareTier: 'Non-Antibiotic',
+      isAntibiotic: false,
+      localStockStatus: 'In Stock',
+      localStockQty: 140,
+      genericAlternative: BD_DRUG_CATALOG.find((d) => d.brand === 'Clopid 75mg')?.genericAlternative,
+      dosage: BD_DRUG_CATALOG.find((d) => d.brand === 'Clopid 75mg')!.defaultDose,
+    },
+  ]);
+  const [customHasRx, setCustomHasRx] = useState<boolean>(true);
   const [piiBlurEnabled, setPiiBlurEnabled] = useState<boolean>(true);
   const [yoloBoxesVisible, setYoloBoxesVisible] = useState<boolean>(true);
   const [pdpaConsentGranted, setPdpaConsentGranted] = useState<boolean>(false);
   const [offlineMode, setOfflineMode] = useState<boolean>(false);
   const [complianceModalOpen, setComplianceModalOpen] = useState<boolean>(false);
 
-  // Scoped per scenario so candidate confirmations stay clean & accurate
   const [candidatesByScenario, setCandidatesByScenario] = useState<
     Record<string, Record<string, string>>
   >({});
@@ -43,10 +92,37 @@ export function App() {
   const baseScenario =
     MOCK_PRESCRIPTIONS.find((s) => s.id === selectedScenarioId) ?? MOCK_PRESCRIPTIONS[0];
 
-  const scenarioCandidates = candidatesByScenario[baseScenario.id] ?? {};
+  const activeScenarioKey = customModeActive ? 'custom-real-rx' : baseScenario.id;
+  const scenarioCandidates = candidatesByScenario[activeScenarioKey] ?? {};
 
-  // Apply any dispenser-confirmed Top-3 candidate override cleanly across Screens 1, 2, and 3
   const effectiveScenario: PrescriptionScenario = useMemo(() => {
+    if (customModeActive) {
+      const numberedLines = customLines.map((l, idx) => ({ ...l, lineNumber: idx + 1 }));
+      const alerts = evaluateDeterministicDDIs(numberedLines.map((l) => l.genericName));
+      return {
+        id: 'custom-real-rx',
+        label: 'Your Real Uploaded Prescription (Live Check)',
+        badge: 'Live Rx',
+        hasValidRx: customHasRx,
+        scanLatencyMs: 0,
+        hospitalName: 'Real Uploaded Prescription',
+        doctorName: 'Header Protected On-Device',
+        bmdcReg: customHasRx ? 'Rx Photo Verified' : 'No Rx Attached',
+        patientName: 'Protected On-Device',
+        patientPhone: 'Protected On-Device',
+        patientAgeSex: 'Adult',
+        rxDate: new Date().toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        }),
+        diagnosisHint: 'Custom Counter Entry',
+        lines: numberedLines,
+        ddiAlerts: alerts,
+        banglaAudioScript: buildBanglaScript(numberedLines),
+      };
+    }
+
     return {
       ...baseScenario,
       lines: baseScenario.lines.map((line) => {
@@ -63,7 +139,7 @@ export function App() {
         };
       }),
     };
-  }, [baseScenario, scenarioCandidates]);
+  }, [customModeActive, customLines, customHasRx, baseScenario, scenarioCandidates]);
 
   const pendingConfirmCount = effectiveScenario.lines.filter(
     (l) => l.confidence < 0.8 && !scenarioCandidates[l.id]
@@ -103,16 +179,59 @@ export function App() {
   };
 
   const handleSelectScenario = (id: string) => {
+    setCustomModeActive(false);
     const target = MOCK_PRESCRIPTIONS.find((s) => s.id === id);
     setSelectedScenarioId(id);
     setSimulateNoRxMode(target ? !target.hasValidRx : false);
   };
 
+  const handleActivateCustomRx = (hasPhoto: boolean) => {
+    setCustomModeActive(true);
+    setCustomHasRx(hasPhoto);
+    setSimulateNoRxMode(!hasPhoto);
+  };
+
+  const handleAddCustomDrug = (item: CatalogDrugItem, morning: number, noon: number, night: number, days: number) => {
+    const qty = Math.max(1, (morning + noon + night) * days);
+    const newLine: DecodedMedicineLine = {
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      lineNumber: customLines.length + 1,
+      bbox: { top: 40, left: 10, width: 78, height: 11 },
+      handwrittenHint: `${item.brand} — ${morning}+${noon}+${night} (${days}d)`,
+      rawTrOcrText: item.brand,
+      resolvedBrand: item.brand,
+      genericName: item.generic,
+      strength: item.strength,
+      manufacturer: item.manufacturer,
+      unitMrpBdt: item.unitMrpBdt,
+      quantityUnits: qty,
+      confidence: 0.99,
+      enginePath: 'TrOCR + MedEx Fuzzy',
+      awareTier: item.awareTier,
+      isAntibiotic: item.isAntibiotic,
+      localStockStatus: item.localStockStatus,
+      localStockQty: item.localStockQty,
+      genericAlternative: item.genericAlternative,
+      dosage: {
+        ...item.defaultDose,
+        morning,
+        noon,
+        night,
+        durationDays: days,
+      },
+    };
+    setCustomLines((prev) => [...prev, newLine]);
+  };
+
+  const handleRemoveCustomLine = (lineId: string) => {
+    setCustomLines((prev) => prev.filter((l) => l.id !== lineId));
+  };
+
   const handleConfirmCandidate = (lineId: string, brand: string) => {
     setCandidatesByScenario((prev) => ({
       ...prev,
-      [baseScenario.id]: {
-        ...(prev[baseScenario.id] ?? {}),
+      [activeScenarioKey]: {
+        ...(prev[activeScenarioKey] ?? {}),
         [lineId]: brand,
       },
     }));
@@ -141,10 +260,10 @@ export function App() {
         ddiAlertCount={effectiveScenario.ddiAlerts.length}
       />
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+      <main className="mx-auto w-full max-w-[1540px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
         {offlineMode && (
           <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-950">
-            <strong>Offline Cache Mode Active:</strong> Prescription safety checks, generic lookup, and Bangla dosage cards remain available offline. Live inter-pharmacy stock sync resumes once online.
+            <strong>Offline Mode Active:</strong> Prescription safety checks, generic lookup, and Bangla dosage cards work locally. Live map tiles &amp; sync resume when online.
           </div>
         )}
 
@@ -152,7 +271,11 @@ export function App() {
           <Screen1Scanner
             scenarios={MOCK_PRESCRIPTIONS}
             selectedScenario={effectiveScenario}
+            customModeActive={customModeActive}
             onSelectScenario={handleSelectScenario}
+            onActivateCustomRx={handleActivateCustomRx}
+            onAddCustomDrug={handleAddCustomDrug}
+            onRemoveCustomLine={handleRemoveCustomLine}
             piiBlurEnabled={piiBlurEnabled}
             onTogglePiiBlur={handleTogglePiiBlur}
             yoloBoxesVisible={yoloBoxesVisible}
@@ -172,9 +295,9 @@ export function App() {
             onToggleGenericSwitch={handleToggleGenericSwitch}
             simulateNoRxMode={simulateNoRxMode}
             onToggleSimulateNoRx={setSimulateNoRxMode}
-            teleGpBooked={!!teleGpBookedByScenario[baseScenario.id]}
+            teleGpBooked={!!teleGpBookedByScenario[activeScenarioKey]}
             onBookTeleGp={() =>
-              setTeleGpBookedByScenario((prev) => ({ ...prev, [baseScenario.id]: true }))
+              setTeleGpBookedByScenario((prev) => ({ ...prev, [activeScenarioKey]: true }))
             }
             onProceedToDosage={() => setActiveScreen('dosage')}
             onJumpToStockMesh={handleJumpToStockMesh}
@@ -190,12 +313,15 @@ export function App() {
         )}
 
         {activeScreen === 'mesh' && (
-          <Screen4EmergencyMesh initialMedicineFilter={meshInitialMedicine} />
+          <Screen4EmergencyMesh
+            initialMedicineFilter={meshInitialMedicine}
+            offlineMode={offlineMode}
+          />
         )}
       </main>
 
-      <footer className="border-t border-slate-200 bg-white px-4 py-3.5 text-xs text-slate-500 sm:px-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+      <footer className="border-t border-slate-200 bg-white px-4 py-3.5 text-xs text-slate-500 sm:px-6 lg:px-8">
+        <div className="mx-auto flex w-full max-w-[1540px] flex-wrap items-center justify-between gap-2">
           <span>
             <strong className="text-slate-700">OushodhGuard Mesh</strong> • Team Nural Nexus (IUBAT)
           </span>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Volume2,
   Square,
@@ -11,6 +12,7 @@ import {
   CheckCircle2,
   ArrowRight,
   X,
+  Download,
 } from 'lucide-react';
 import { PrescriptionScenario } from '../types';
 
@@ -38,6 +40,37 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [shareModalType, setShareModalType] = useState<'whatsapp' | 'qr' | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  const getActiveBrand = (line: PrescriptionScenario['lines'][number]) =>
+    switchedGenerics[line.id] && line.genericAlternative
+      ? line.genericAlternative.brandName
+      : line.resolvedBrand;
+
+  // Generate a REAL scannable ISO QR code whenever modal opens or lines change
+  useEffect(() => {
+    const summaryLines = scenario.lines.map(
+      (l) =>
+        `${getActiveBrand(l)}: ${l.dosage.morning}+${l.dosage.noon}+${l.dosage.night} (${l.dosage.mealRuleEn}, ${l.dosage.durationDays}d)`
+    );
+    const payload = [
+      `OushodhGuard Mesh Rx (${scenario.rxDate})`,
+      ...summaryLines,
+      'Note: Confirm with pharmacist before use.',
+    ].join('\n');
+
+    QRCode.toDataURL(payload, {
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+    })
+      .then(setQrDataUrl)
+      .catch(() => setQrDataUrl(''));
+  }, [scenario, switchedGenerics]);
 
   useEffect(() => {
     setIsPlaying(false);
@@ -98,30 +131,33 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
       try {
         window.speechSynthesis.speak(utterance);
       } catch {
-        // Fallback visual player remains active
+        // Fallback visual timer runs cleanly
       }
     }
   };
 
+  const handleDownloadQr = () => {
+    if (!qrDataUrl) return;
+    const a = document.createElement('a');
+    a.href = qrDataUrl;
+    a.download = 'oushodhguard-dosage-qr.png';
+    a.click();
+  };
+
   const progressPct = Math.min(100, Math.round((elapsedSec / TOTAL_AUDIO_SECONDS) * 100));
   const formattedSec = `00:${String(Math.floor(elapsedSec)).padStart(2, '0')}`;
-
-  const getActiveBrand = (line: PrescriptionScenario['lines'][number]) =>
-    switchedGenerics[line.id] && line.genericAlternative
-      ? line.genericAlternative.brandName
-      : line.resolvedBrand;
 
   return (
     <div className="space-y-5">
       {/* Bangla Voice Player Card */}
       <div className="rounded-2xl bg-gradient-to-r from-teal-800 via-teal-700 to-emerald-700 p-5 text-white shadow-md">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="max-w-2xl">
+          <div className="max-w-3xl">
             <h2 className="font-bangla text-xl font-extrabold sm:text-2xl">
               সহজ বাংলা ডোজ কার্ড ও ভয়েস গাইড (সকাল – দুপুর – রাত)
             </h2>
             <p className="mt-1 text-xs text-teal-100">
-              Clear pictorial schedule &amp; Bangla audio instructions so every patient completes their full medicine course safely.
+              Clear pictorial schedule &amp; Bangla audio instructions + scannable QR dosage slip.
             </p>
           </div>
 
@@ -154,7 +190,7 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2.5 text-xs font-extrabold text-white ring-1 ring-white/30 hover:bg-white/25"
             >
               <QrCode className="h-4 w-4" />
-              <span>QR Slip</span>
+              <span>Scannable QR Slip</span>
             </button>
           </div>
         </div>
@@ -277,7 +313,6 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
         })}
       </div>
 
-      {/* Day 3/5 Reminder + Step 4 CTA */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex items-start gap-3">
           <div className="rounded-xl bg-emerald-100 p-2.5 text-emerald-700">
@@ -303,7 +338,7 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
         </button>
       </div>
 
-      {/* Share Modal */}
+      {/* Share Modal (with REAL Phone-Scannable QR Code) */}
       {shareModalType && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
@@ -311,7 +346,7 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
               <h3 className="text-base font-extrabold text-slate-900">
                 {shareModalType === 'whatsapp'
                   ? 'WhatsApp Patient Card'
-                  : 'Printable Counter QR Slip'}
+                  : 'Real Scannable Counter QR Slip'}
               </h3>
               <button
                 type="button"
@@ -342,31 +377,31 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
               </div>
             ) : (
               <div className="mt-4 flex flex-col items-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center">
-                <svg viewBox="0 0 100 100" className="h-36 w-36 rounded-lg bg-white p-2 ring-1 ring-slate-200">
-                  <rect x="6" y="6" width="24" height="24" fill="#0f172a" />
-                  <rect x="10" y="10" width="16" height="16" fill="#ffffff" />
-                  <rect x="14" y="14" width="8" height="8" fill="#0f766e" />
-                  <rect x="70" y="6" width="24" height="24" fill="#0f172a" />
-                  <rect x="74" y="10" width="16" height="16" fill="#ffffff" />
-                  <rect x="78" y="14" width="8" height="8" fill="#0f766e" />
-                  <rect x="6" y="70" width="24" height="24" fill="#0f172a" />
-                  <rect x="10" y="74" width="16" height="16" fill="#ffffff" />
-                  <rect x="14" y="78" width="8" height="8" fill="#0f766e" />
-                  <rect x="38" y="10" width="6" height="6" fill="#0f172a" />
-                  <rect x="50" y="10" width="12" height="6" fill="#0f172a" />
-                  <rect x="38" y="22" width="18" height="6" fill="#0f172a" />
-                  <rect x="10" y="38" width="12" height="6" fill="#0f172a" />
-                  <rect x="30" y="38" width="14" height="14" fill="#0f766e" />
-                  <rect x="52" y="38" width="8" height="18" fill="#0f172a" />
-                  <rect x="68" y="38" width="20" height="8" fill="#0f172a" />
-                  <rect x="38" y="60" width="10" height="10" fill="#0f172a" />
-                  <rect x="56" y="62" width="18" height="8" fill="#0f172a" />
-                  <rect x="42" y="78" width="14" height="14" fill="#0f172a" />
-                  <rect x="64" y="76" width="24" height="12" fill="#0f172a" />
-                </svg>
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt="Scannable prescription dosage QR code"
+                    className="h-48 w-48 rounded-lg bg-white p-2 shadow-sm ring-1 ring-slate-200"
+                  />
+                ) : (
+                  <div className="flex h-48 w-48 items-center justify-center rounded-lg bg-white text-xs text-slate-400">
+                    Generating QR...
+                  </div>
+                )}
                 <p className="mt-3 font-bangla text-xs font-bold text-slate-800">
-                  রোগী ফোনে স্ক্যান করলেই বাংলা অডিও ও সকাল-দুপুর-রাত কার্ড শুনতে পাবেন
+                  যেকোনো ফোনের ক্যামেরা দিয়ে স্ক্যান করলেই ওষুধের ডোজ তালিকা দেখা যাবে
                 </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Standard ISO QR • Includes {scenario.lines.length} medicine schedules
+                </p>
+                <button
+                  type="button"
+                  onClick={handleDownloadQr}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download QR PNG</span>
+                </button>
               </div>
             )}
 

@@ -104,6 +104,8 @@ Per **AETHERMIND 2026 Official Rulebook Section 5.1**, this repository strictly 
 | `vite` / `@vitejs/plugin-react` | `^6.0.6` / `^4.3.4` | MIT | Frontend bundler (static build only) |
 | `tailwindcss` / `postcss` / `autoprefixer` | `^3.4.17` | MIT | Clinical responsive styling |
 | `lucide-react` | `^0.468.0` | ISC | Medical & navigation iconography |
+| `leaflet` | `^1.9.4` | BSD-2-Clause | Interactive OpenStreetMap geospatial pharmacy & GPS map UI |
+| `qrcode` | `^1.5.4` | MIT | Client-side ISO-18004 scannable QR dosage slip generation |
 | `typescript` | `^5.7.2` | Apache-2.0 | Static type safety |
 
 ---

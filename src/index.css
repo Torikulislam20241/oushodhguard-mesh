@@ -49,3 +49,9 @@
 .animate-wave-bar {
   animation: waveBar 0.85s ease-in-out infinite;
 }
+
+.leaflet-container {
+  font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', system-ui, sans-serif;
+  z-index: 10;
+}
+

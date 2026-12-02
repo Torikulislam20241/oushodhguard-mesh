@@ -69,7 +69,7 @@ export const HeaderShell: React.FC<HeaderShellProps> = ({
 }) => {
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-      <div className="mx-auto max-w-6xl px-4 py-3 sm:px-6">
+      <div className="mx-auto w-full max-w-[1540px] px-4 py-3 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between gap-3">
           {/* Brand */}
           <div className="flex min-w-0 items-center gap-3">

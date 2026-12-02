@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Eye,
@@ -12,14 +12,28 @@ import {
   Lock,
   Sparkles,
   FileWarning,
-  RotateCcw,
+  Plus,
+  Trash2,
+  Download,
+  Search,
 } from 'lucide-react';
+import { BD_DRUG_CATALOG, CatalogDrugItem } from '../data/bdDrugCatalog';
 import { PrescriptionScenario } from '../types';
 
 interface Screen1ScannerProps {
   scenarios: PrescriptionScenario[];
   selectedScenario: PrescriptionScenario;
+  customModeActive: boolean;
   onSelectScenario: (id: string) => void;
+  onActivateCustomRx: (hasPhoto: boolean) => void;
+  onAddCustomDrug: (
+    item: CatalogDrugItem,
+    morning: number,
+    noon: number,
+    night: number,
+    days: number
+  ) => void;
+  onRemoveCustomLine: (lineId: string) => void;
   piiBlurEnabled: boolean;
   onTogglePiiBlur: () => void;
   yoloBoxesVisible: boolean;
@@ -33,12 +47,12 @@ interface Screen1ScannerProps {
 
 const SCENARIO_SHORT_TITLES: Record<string, { title: string; subtitle: string }> = {
   'rx-poly-ddi': {
-    title: 'Heart + Antibiotic Rx',
-    subtitle: 'Includes blurry line & drug interaction',
+    title: 'Heart + Antibiotic Sample',
+    subtitle: 'Blurry line & drug interaction check',
   },
   'rx-dengue-insulin': {
-    title: 'Dengue & Insulin Rx',
-    subtitle: 'Includes local pharmacy stockout',
+    title: 'Dengue & Insulin Sample',
+    subtitle: 'Triggers nearby pharmacy stock mesh',
   },
   'rx-nonrx-antibiotic': {
     title: 'Walk-In Antibiotic (No Rx)',
@@ -49,7 +63,11 @@ const SCENARIO_SHORT_TITLES: Record<string, { title: string; subtitle: string }>
 export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
   scenarios,
   selectedScenario,
+  customModeActive,
   onSelectScenario,
+  onActivateCustomRx,
+  onAddCustomDrug,
+  onRemoveCustomLine,
   piiBlurEnabled,
   onTogglePiiBlur,
   yoloBoxesVisible,
@@ -61,10 +79,59 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
   onProceedToSafety,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string>('');
+  const [headerBlurPct, setHeaderBlurPct] = useState<number>(22);
   const [isScanningAnim, setIsScanningAnim] = useState(false);
   const [validationHint, setValidationHint] = useState<string | null>(null);
+
+  // Live Real Rx Builder State
+  const [drugSearch, setDrugSearch] = useState<string>('');
+  const [selectedCatalogId, setSelectedCatalogId] = useState<string>(BD_DRUG_CATALOG[0].id);
+  const [doseMorning, setDoseMorning] = useState<number>(1);
+  const [doseNoon, setDoseNoon] = useState<number>(0);
+  const [doseNight, setDoseNight] = useState<number>(1);
+  const [doseDays, setDoseDays] = useState<number>(7);
+
+  // Real HTML5 Canvas Pixel Redaction over Uploaded Rx Image
+  useEffect(() => {
+    if (!uploadedPreviewUrl || !canvasRef.current) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 900;
+      const scale = Math.min(1, maxW / img.width);
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      if (piiBlurEnabled && headerBlurPct > 0) {
+        const blurH = Math.round((canvas.height * headerBlurPct) / 100);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, canvas.width, blurH);
+        ctx.clip();
+        ctx.filter = 'blur(14px)';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+
+        // Subtle redaction stamp
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.fillRect(0, 0, canvas.width, blurH);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText('ON-DEVICE PII HEADER MASKED (PDPA 2026)', 16, Math.min(blurH - 12, 28));
+      }
+    };
+    img.src = uploadedPreviewUrl;
+  }, [uploadedPreviewUrl, piiBlurEnabled, headerBlurPct]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -74,21 +141,39 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setUploadedPreviewUrl(reader.result);
+        onActivateCustomRx(true);
+        setValidationHint(null);
         setIsScanningAnim(true);
-        setTimeout(() => setIsScanningAnim(false), 750);
+        setTimeout(() => setIsScanningAnim(false), 600);
       }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
 
-  const triggerSampleRescan = (id: string) => {
-    setUploadedPreviewUrl(null);
-    setUploadedFileName('');
-    setValidationHint(null);
-    onSelectScenario(id);
-    setIsScanningAnim(true);
-    setTimeout(() => setIsScanningAnim(false), 500);
+  const handleDownloadRedacted = () => {
+    if (!canvasRef.current) return;
+    const link = document.createElement('a');
+    link.download = `redacted_${uploadedFileName || 'prescription.png'}`;
+    link.href = canvasRef.current.toDataURL('image/png');
+    link.click();
+  };
+
+  const filteredCatalog = BD_DRUG_CATALOG.filter(
+    (d) =>
+      d.brand.toLowerCase().includes(drugSearch.toLowerCase()) ||
+      d.generic.toLowerCase().includes(drugSearch.toLowerCase())
+  );
+
+  const activeCatalogItem =
+    BD_DRUG_CATALOG.find((d) => d.id === selectedCatalogId) ?? BD_DRUG_CATALOG[0];
+
+  const handlePickCatalogItem = (item: CatalogDrugItem) => {
+    setSelectedCatalogId(item.id);
+    setDoseMorning(item.defaultDose.morning);
+    setDoseNoon(item.defaultDose.noon);
+    setDoseNight(item.defaultDose.night);
+    setDoseDays(item.defaultDose.durationDays);
   };
 
   const lowConfidenceLines = selectedScenario.lines.filter((l) => l.confidence < 0.8);
@@ -99,8 +184,12 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
       setValidationHint('Please confirm verbal patient consent first before continuing.');
       return;
     }
+    if (selectedScenario.lines.length === 0) {
+      setValidationHint('Please add at least one medicine from your prescription.');
+      return;
+    }
     if (unresolvedGateCount > 0) {
-      setValidationHint('Please tap one matching medicine card for the highlighted blurry line.');
+      setValidationHint('Please tap one matching brand card for the highlighted blurry line.');
       return;
     }
     setValidationHint(null);
@@ -109,15 +198,15 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Top Scenario Switcher + Photo Upload */}
+      {/* Top Bar: Sample Cases + Real Upload Mode */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900 sm:text-lg">
-              Step 1: Scan Handwritten Prescription &amp; Protect Patient Privacy
+              Step 1: Upload Your Real Prescription (or Test a Case)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Choose a sample case below or upload a photo from your device to test edge privacy blurring and verification.
+              Upload any real prescription photo to blur patient PII directly on your device, then add medicines from the Bangladesh MedEx catalog for live safety, generic &amp; Bangla card checks.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -125,42 +214,57 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
               ref={fileInputRef}
               type="file"
               accept="image/*"
+              capture="environment"
               onChange={handleFileUpload}
               className="hidden"
             />
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-teal-800"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-teal-800"
             >
-              <Upload className="h-3.5 w-3.5" />
-              <span>Upload Rx Photo</span>
+              <Upload className="h-4 w-4" />
+              <span>Upload / Camera Rx Photo</span>
             </button>
-            {uploadedPreviewUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  setUploadedPreviewUrl(null);
-                  setUploadedFileName('');
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Reset</span>
-              </button>
-            )}
           </div>
         </div>
 
-        <div className="mt-4 grid gap-2.5 sm:grid-cols-3">
+        <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => {
+              setValidationHint(null);
+              onActivateCustomRx(Boolean(uploadedPreviewUrl) || true);
+            }}
+            className={`rounded-xl border p-3 text-left transition ${
+              customModeActive
+                ? 'border-teal-600 bg-teal-50/90 ring-2 ring-teal-500/20'
+                : 'border-slate-200 bg-slate-50/60 hover:border-teal-300 hover:bg-white'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-slate-900">Your Real Rx (Live Builder)</span>
+              <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                LIVE
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Upload your photo &amp; test real BD medicines
+            </p>
+          </button>
+
           {scenarios.map((sc) => {
-            const active = sc.id === selectedScenario.id && !uploadedPreviewUrl;
+            const active = !customModeActive && sc.id === selectedScenario.id;
             const meta = SCENARIO_SHORT_TITLES[sc.id] ?? { title: sc.label, subtitle: sc.badge };
             return (
               <button
                 key={sc.id}
                 type="button"
-                onClick={() => triggerSampleRescan(sc.id)}
+                onClick={() => {
+                  setUploadedPreviewUrl(null);
+                  setValidationHint(null);
+                  onSelectScenario(sc.id);
+                }}
                 className={`rounded-xl border p-3 text-left transition ${
                   active
                     ? 'border-teal-600 bg-teal-50/90 ring-2 ring-teal-500/20'
@@ -186,14 +290,16 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
         </div>
       </div>
 
-      {/* Main Responsive 2-Column Workspace */}
+      {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Left: Paper Prescription Preview + Privacy Shield */}
+        {/* Left: Real Canvas / Paper Rx Preview */}
         <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-6">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
               <Camera className="h-4 w-4 text-teal-700" />
-              <h3 className="text-sm font-bold text-slate-900">Prescription Preview</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                {uploadedPreviewUrl ? 'Your Uploaded Prescription (Canvas PII Blur)' : 'Prescription Preview'}
+              </h3>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -208,7 +314,8 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
                 {piiBlurEnabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                 <span>{piiBlurEnabled ? 'Privacy Blur: ON' : 'Privacy Blur: OFF'}</span>
               </button>
-              {selectedScenario.hasValidRx && !uploadedPreviewUrl && (
+
+              {!customModeActive && selectedScenario.hasValidRx && (
                 <button
                   type="button"
                   onClick={onToggleYoloBoxes}
@@ -222,36 +329,70 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
                   <span>Line Boxes: {yoloBoxesVisible ? 'ON' : 'OFF'}</span>
                 </button>
               )}
+
+              {uploadedPreviewUrl && (
+                <button
+                  type="button"
+                  onClick={handleDownloadRedacted}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Save Masked</span>
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Paper Sheet */}
-          <div className="relative flex-1 overflow-hidden rounded-xl border border-slate-300 bg-[#fffef8] p-4 shadow-inner sm:p-5">
+          {uploadedPreviewUrl && piiBlurEnabled && (
+            <div className="mb-3 flex items-center gap-3 rounded-xl bg-slate-50 px-3 py-2 text-xs">
+              <span className="font-semibold text-slate-700">Header Redaction Area:</span>
+              <input
+                type="range"
+                min={5}
+                max={45}
+                value={headerBlurPct}
+                onChange={(e) => setHeaderBlurPct(Number(e.target.value))}
+                className="flex-1 accent-teal-700"
+              />
+              <span className="font-mono font-bold text-teal-700">{headerBlurPct}%</span>
+            </div>
+          )}
+
+          <div className="relative flex-1 overflow-hidden rounded-xl border border-slate-300 bg-[#fffef8] p-4 shadow-inner">
             {isScanningAnim && (
               <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-900/65 text-white backdrop-blur-[2px]">
                 <ScanLine className="h-9 w-9 animate-pulse text-teal-300" />
-                <p className="mt-2 text-xs font-semibold">
-                  Masking patient details &amp; reading medicine lines...
-                </p>
+                <p className="mt-2 text-xs font-semibold">Applying on-device header privacy blur...</p>
               </div>
             )}
 
             {uploadedPreviewUrl ? (
-              <div className="relative flex h-full min-h-[340px] flex-col items-center justify-center overflow-hidden rounded-lg bg-slate-100">
-                <img
-                  src={uploadedPreviewUrl}
-                  alt="Uploaded prescription"
-                  className="max-h-[360px] w-full object-contain"
+              <div className="flex flex-col items-center justify-center">
+                <canvas
+                  ref={canvasRef}
+                  className="max-h-[420px] w-full rounded-lg border border-slate-200 object-contain"
                 />
-                {piiBlurEnabled && (
-                  <div className="absolute inset-x-3 top-3 flex items-center justify-between rounded-lg border border-emerald-400/60 bg-slate-900/80 px-3 py-2.5 text-xs text-emerald-200 backdrop-blur-md">
-                    <span className="flex items-center gap-1.5 font-semibold">
-                      <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                      Header Info Masked On-Device
-                    </span>
-                    <span className="text-[10px] text-slate-300">{uploadedFileName}</span>
-                  </div>
-                )}
+                <p className="mt-2 text-[11px] text-slate-500">
+                  Processed 100% locally in your browser via HTML5 Canvas ({uploadedFileName}). Add the medicines seen on this photo on the right.
+                </p>
+              </div>
+            ) : customModeActive ? (
+              <div className="flex min-h-[360px] flex-col items-center justify-center rounded-xl border-2 border-dashed border-teal-300 bg-teal-50/40 p-6 text-center">
+                <Upload className="h-11 w-11 text-teal-700" />
+                <h4 className="mt-3 text-base font-extrabold text-slate-900">
+                  Upload or Capture Your Real Prescription Photo
+                </h4>
+                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-600">
+                  Click <strong>Upload / Camera Rx Photo</strong> above to blur patient details on-device, or directly add the real medicines from your prescription on the right to run DDInter 2.0 interaction checks, generic Taka savings, and Bangla audio card generation right now.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-teal-800"
+                >
+                  <Camera className="h-4 w-4" />
+                  <span>Select Prescription Photo</span>
+                </button>
               </div>
             ) : !selectedScenario.hasValidRx ? (
               <div className="flex min-h-[340px] flex-col items-center justify-center rounded-xl border-2 border-dashed border-rose-300 bg-rose-50/70 p-6 text-center">
@@ -260,12 +401,11 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
                   No Paper Prescription Provided
                 </h4>
                 <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-rose-800">
-                  A walk-in customer asked for <strong>Ciprocin 500mg</strong> (a restricted WHO Watch antibiotic) without a doctor&apos;s prescription. Continue to Step 2 to test the <strong>৳20,000 Drugs Act gate</strong> &amp; <strong>৳99 Tele-GP</strong> bridge.
+                  A walk-in customer requested <strong>Ciprocin 500mg</strong> (WHO Watch antibiotic) without a physician prescription. Continue to Step 2 to test the <strong>৳20,000 Drugs Act gate</strong> &amp; <strong>৳99 Tele-GP</strong> bridge.
                 </p>
               </div>
             ) : (
               <div className="space-y-3.5">
-                {/* Physician Header */}
                 <div className="relative rounded-lg border border-slate-200 bg-sky-50/60 p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -290,7 +430,6 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
                   )}
                 </div>
 
-                {/* Patient Header */}
                 <div className="relative grid grid-cols-3 gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
                   <div>
                     <span className="text-[10px] text-slate-400">Patient</span>
@@ -315,7 +454,6 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
                   )}
                 </div>
 
-                {/* Handwritten Rx Lines */}
                 <div className="space-y-2.5 pt-1">
                   <div className="flex items-center justify-between">
                     <span className="font-serif text-xl font-black italic text-teal-900">Rx</span>
@@ -361,17 +499,19 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
           </div>
         </div>
 
-        {/* Right: Decoded Medicines + Confidence Gate + Consent */}
+        {/* Right: Custom Real Rx Medicine Adder OR Sample Detected Lines */}
         <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-6">
-          <div>
-            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  Detected Medicines &amp; Dispenser Check
+                  {customModeActive
+                    ? 'Add Real Medicines From Your Prescription'
+                    : 'Detected Medicines & Dispenser Check'}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {uploadedPreviewUrl
-                    ? 'Showing simulated preview structure for your uploaded image.'
+                  {customModeActive
+                    ? 'Select BD brands below to run live DDI checks, generic savings & Bangla QR generation.'
                     : 'Clear lines auto-match; blurry lines require 1-tap pharmacist confirmation.'}
                 </p>
               </div>
@@ -380,7 +520,96 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
               </span>
             </div>
 
-            <div className="space-y-3">
+            {customModeActive && (
+              <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-3.5 space-y-3">
+                <div className="relative">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={drugSearch}
+                    onChange={(e) => setDrugSearch(e.target.value)}
+                    placeholder="Search Bangladeshi brands (e.g. Maxpro, Clopid, Azyth, Napa, Voltalin)..."
+                    className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                  {filteredCatalog.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => handlePickCatalogItem(d)}
+                      className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                        selectedCatalogId === d.id
+                          ? 'bg-teal-700 text-white'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:border-teal-400'
+                      }`}
+                    >
+                      {d.brand} <span className="opacity-75">({d.generic.split(' ')[0]})</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-5 items-end gap-2 rounded-lg bg-white p-2.5 ring-1 ring-slate-200">
+                  <div>
+                    <label className="block font-bangla text-[10px] font-bold text-slate-500">সকাল</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      value={doseMorning}
+                      onChange={(e) => setDoseMorning(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bangla text-[10px] font-bold text-slate-500">দুপুর</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      value={doseNoon}
+                      onChange={(e) => setDoseNoon(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bangla text-[10px] font-bold text-slate-500">রাত</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={4}
+                      value={doseNight}
+                      onChange={(e) => setDoseNight(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500">Days</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={90}
+                      value={doseDays}
+                      onChange={(e) => setDoseDays(Number(e.target.value))}
+                      className="mt-0.5 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAddCustomDrug(activeCatalogItem, doseMorning, doseNoon, doseNight, doseDays)
+                    }
+                    className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-teal-700 px-2.5 text-xs font-extrabold text-white hover:bg-teal-800"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
               {selectedScenario.lines.map((line) => {
                 const isLow = line.confidence < 0.8;
                 const confirmedBrand = selectedCandidates[line.id];
@@ -403,37 +632,53 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
                           <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
                             ৳{line.unitMrpBdt.toFixed(2)}/unit
                           </span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {line.dosage.morning}+{line.dosage.noon}+{line.dosage.night} ({line.dosage.durationDays}d)
+                          </span>
                         </div>
                         <p className="mt-0.5 text-xs text-slate-600">
                           {line.genericName} ({line.strength}) • {line.manufacturer}
                         </p>
                       </div>
 
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold ${
-                          isLow
-                            ? confirmedBrand
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-amber-200 text-amber-950'
-                            : 'bg-teal-100 text-teal-800'
-                        }`}
-                      >
-                        {isLow ? (
-                          confirmedBrand ? (
-                            <>
-                              <CheckCircle2 className="h-3 w-3" /> Confirmed
-                            </>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold ${
+                            isLow
+                              ? confirmedBrand
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-amber-200 text-amber-950'
+                              : 'bg-teal-100 text-teal-800'
+                          }`}
+                        >
+                          {isLow ? (
+                            confirmedBrand ? (
+                              <>
+                                <CheckCircle2 className="h-3 w-3" /> Confirmed
+                              </>
+                            ) : (
+                              <>
+                                <AlertTriangle className="h-3 w-3" /> {Math.round(line.confidence * 100)}% • Verify
+                              </>
+                            )
                           ) : (
                             <>
-                              <AlertTriangle className="h-3 w-3" /> {Math.round(line.confidence * 100)}% • Verify
+                              <CheckCircle2 className="h-3 w-3" /> Ready
                             </>
-                          )
-                        ) : (
-                          <>
-                            <CheckCircle2 className="h-3 w-3" /> {Math.round(line.confidence * 100)}%
-                          </>
+                          )}
+                        </span>
+
+                        {customModeActive && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveCustomLine(line.id)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="Remove medicine"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         )}
-                      </span>
+                      </div>
                     </div>
 
                     {isLow && line.topCandidates && (
@@ -484,7 +729,6 @@ export const Screen1Scanner: React.FC<Screen1ScannerProps> = ({
             </div>
           </div>
 
-          {/* Patient Consent + Primary CTA */}
           <div className="mt-5 space-y-3 border-t border-slate-100 pt-4">
             <label
               className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs transition ${

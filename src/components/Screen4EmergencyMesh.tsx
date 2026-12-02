@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
 import {
   MapPin,
   Droplets,
@@ -8,6 +9,7 @@ import {
   ShieldCheck,
   Radio,
   AlertCircle,
+  LocateFixed,
 } from 'lucide-react';
 import {
   MOCK_BLOOD_BANKS,
@@ -18,6 +20,7 @@ import { BloodBankNode, PharmacyStockNode } from '../types';
 
 interface Screen4EmergencyMeshProps {
   initialMedicineFilter?: string;
+  offlineMode?: boolean;
 }
 
 const MEDICINE_FILTERS = [
@@ -36,6 +39,40 @@ const BLOOD_COMPONENTS = [
   'AB- Packed RBC',
 ];
 
+const LOCATION_PRESETS = [
+  { id: 'iubat', label: 'IUBAT / Uttara Sector 10', lat: 23.8884, lng: 90.3908 },
+  { id: 'bracu', label: 'Merul Badda (BRACU)', lat: 23.7726, lng: 90.4254 },
+  { id: 'dmch', label: 'Dhaka Medical / Shahbag', lat: 23.7258, lng: 90.3976 },
+];
+
+// Deterministic local offsets around any user GPS coordinate (km-scale offsets)
+const PHARMACY_OFFSETS: Record<string, { dLat: number; dLng: number }> = {
+  'ph-1': { dLat: 0.0058, dLng: 0.0062 },
+  'ph-2': { dLat: -0.0092, dLng: -0.0085 },
+  'ph-3': { dLat: 0.0148, dLng: 0.0112 },
+  'ph-4': { dLat: -0.0115, dLng: 0.0124 },
+};
+
+const BLOOD_OFFSETS: Record<string, { dLat: number; dLng: number }> = {
+  'bb-1': { dLat: 0.0082, dLng: 0.0074 },
+  'bb-2': { dLat: 0.0185, dLng: -0.0165 },
+  'bb-3': { dLat: 0.0212, dLng: 0.0182 },
+  'bb-4': { dLat: -0.0135, dLng: -0.0114 },
+};
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return Math.round(R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))) * 10) / 10;
+}
+
 const formatCountdown = (seconds: number) => {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
@@ -44,18 +81,28 @@ const formatCountdown = (seconds: number) => {
 
 export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
   initialMedicineFilter = 'Mixtard 30/70',
+  offlineMode = false,
 }) => {
   const [activeTab, setActiveTab] = useState<'stock' | 'blood'>('stock');
   const [selectedMedicine, setSelectedMedicine] = useState<string>(initialMedicineFilter);
   const [radiusKm, setRadiusKm] = useState<number>(3.0);
-  const [selectedPharmacy, setSelectedPharmacy] = useState<PharmacyStockNode>(MOCK_PHARMACIES[1]);
+
+  // User Real GPS Location State
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number; label: string }>({
+    lat: LOCATION_PRESETS[0].lat,
+    lng: LOCATION_PRESETS[0].lng,
+    label: LOCATION_PRESETS[0].label,
+  });
+  const [gpsStatus, setGpsStatus] = useState<'idle' | 'locating' | 'live' | 'denied'>('idle');
+
+  const [selectedPharmacyId, setSelectedPharmacyId] = useState<string>(MOCK_PHARMACIES[1].id);
   const [reservedHolds, setReservedHolds] = useState<
     Record<string, { token: string; qty: number; secondsLeft: number }>
   >({});
 
   // Blood SOS State
   const [selectedBloodComponent, setSelectedBloodComponent] = useState<string>('O+ Platelet Apheresis');
-  const [selectedBloodNode, setSelectedBloodNode] = useState<BloodBankNode>(MOCK_BLOOD_BANKS[0]);
+  const [selectedBloodId, setSelectedBloodId] = useState<string>(MOCK_BLOOD_BANKS[0].id);
   const [checkedScreeningTests, setCheckedScreeningTests] = useState<Record<string, boolean>>({
     hiv: true,
     hbsag: true,
@@ -65,14 +112,86 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
   });
   const [sosBroadcasted, setSosBroadcasted] = useState<boolean>(false);
 
+  const mapContainerRef = useRef<HTMLDivElement>(null);
+  const leafletMapRef = useRef<L.Map | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+
   useEffect(() => {
     setSelectedMedicine(initialMedicineFilter);
   }, [initialMedicineFilter]);
 
+  const requestLiveLocation = () => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsStatus('denied');
+      return;
+    }
+    setGpsStatus('locating');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setUserCoords({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          label: `Live GPS (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`,
+        });
+        setGpsStatus('live');
+      },
+      () => {
+        setGpsStatus('denied');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  // Compute pharmacies anchored dynamically around the user's real/selected coordinates
+  const dynamicPharmacies = useMemo(() => {
+    return MOCK_PHARMACIES.filter((p) => p.id !== 'ph-current').map((ph) => {
+      const off = PHARMACY_OFFSETS[ph.id] ?? { dLat: 0.008, dLng: 0.008 };
+      const lat = userCoords.lat + off.dLat;
+      const lng = userCoords.lng + off.dLng;
+      const dist = haversineKm(userCoords.lat, userCoords.lng, lat, lng);
+      return {
+        ...ph,
+        lat,
+        lng,
+        distanceKm: dist,
+        etaMinutes: Math.max(4, Math.round(dist * 7)),
+      };
+    });
+  }, [userCoords]);
+
+  const dynamicBloodBanks = useMemo(() => {
+    return MOCK_BLOOD_BANKS.map((bb) => {
+      const off = BLOOD_OFFSETS[bb.id] ?? { dLat: 0.01, dLng: 0.01 };
+      const lat = userCoords.lat + off.dLat;
+      const lng = userCoords.lng + off.dLng;
+      const dist = haversineKm(userCoords.lat, userCoords.lng, lat, lng);
+      return {
+        ...bb,
+        lat,
+        lng,
+        distanceKm: dist,
+        responseEtaMin: Math.max(8, Math.round(dist * 7)),
+      };
+    });
+  }, [userCoords]);
+
+  const matchingPharmacies = dynamicPharmacies
+    .filter((ph) => {
+      const item = ph.inventory[selectedMedicine];
+      return ph.distanceKm <= radiusKm && (item?.qty ?? 0) > 0;
+    })
+    .sort((a, b) => a.distanceKm - b.distanceKm);
+
+  const matchingBloodBanks = dynamicBloodBanks
+    .filter((bb) => (bb.availableComponents[selectedBloodComponent] ?? 0) > 0)
+    .sort((a, b) => a.distanceKm - b.distanceKm);
+
+  const selectedBloodNode: BloodBankNode & { lat: number; lng: number } =
+    matchingBloodBanks.find((b) => b.id === selectedBloodId) ?? matchingBloodBanks[0];
+
   // Live ticking 30-min reserve countdown
   useEffect(() => {
-    const hasActiveHold = Object.keys(reservedHolds).length > 0;
-    if (!hasActiveHold) return;
+    if (Object.keys(reservedHolds).length === 0) return;
     const timer = setInterval(() => {
       setReservedHolds((prev) => {
         const next: typeof prev = {};
@@ -87,35 +206,85 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
     return () => clearInterval(timer);
   }, [Object.keys(reservedHolds).length]);
 
-  const matchingPharmacies = MOCK_PHARMACIES.filter((ph) => {
-    const item = ph.inventory[selectedMedicine];
-    const reserved = reservedHolds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
-    const effectiveQty = (item?.qty ?? 0) - reserved;
-    return ph.id !== 'ph-current' && ph.distanceKm <= radiusKm && effectiveQty >= 0 && (item?.qty ?? 0) > 0;
-  }).sort((a, b) => a.distanceKm - b.distanceKm);
-
-  // Sync selectedPharmacy cleanly when filters change
+  // Initialize real Leaflet Map cleanly whenever stock tab is active and online
   useEffect(() => {
-    if (
-      matchingPharmacies.length > 0 &&
-      !matchingPharmacies.some((p) => p.id === selectedPharmacy.id)
-    ) {
-      setSelectedPharmacy(matchingPharmacies[0]);
-    }
-  }, [selectedMedicine, radiusKm]);
+    if (activeTab !== 'stock' || offlineMode || !mapContainerRef.current) return;
 
-  const matchingBloodBanks = MOCK_BLOOD_BANKS.filter(
-    (bb) => (bb.availableComponents[selectedBloodComponent] ?? 0) > 0
-  ).sort((a, b) => a.distanceKm - b.distanceKm);
+    if (!leafletMapRef.current) {
+      const map = L.map(mapContainerRef.current, {
+        center: [userCoords.lat, userCoords.lng],
+        zoom: 14,
+        zoomControl: true,
+      });
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19,
+      }).addTo(map);
+      markersLayerRef.current = L.layerGroup().addTo(map);
+      leafletMapRef.current = map;
+    }
+
+    const map = leafletMapRef.current;
+    const layer = markersLayerRef.current;
+    if (!layer) return;
+
+    map.setView([userCoords.lat, userCoords.lng], radiusKm >= 5 ? 13 : 14);
+    layer.clearLayers();
+
+    // Radius circle
+    L.circle([userCoords.lat, userCoords.lng], {
+      radius: radiusKm * 1000,
+      color: '#0f766e',
+      weight: 1.5,
+      dashArray: '6 4',
+      fillColor: '#14b8a6',
+      fillOpacity: 0.08,
+    }).addTo(layer);
+
+    // User location pin
+    const youIcon = L.divIcon({
+      className: '',
+      html: `<div style="background:#0f172a;color:#fff;font-size:11px;font-weight:800;padding:4px 9px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:nowrap;">YOU</div>`,
+      iconAnchor: [20, 14],
+    });
+    L.marker([userCoords.lat, userCoords.lng], { icon: youIcon })
+      .bindPopup(`<strong>Your Location</strong><br/>${userCoords.label}`)
+      .addTo(layer);
+
+    // Nearby pharmacies pins
+    dynamicPharmacies.forEach((ph) => {
+      const item = ph.inventory[selectedMedicine];
+      const reservedQty = reservedHolds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
+      const qty = Math.max(0, (item?.qty ?? 0) - reservedQty);
+      const inRange = ph.distanceKm <= radiusKm;
+      const isSelected = selectedPharmacyId === ph.id;
+      const bg = qty > 0 && inRange ? (isSelected ? '#047857' : '#0d9488') : '#64748b';
+
+      const icon = L.divIcon({
+        className: '',
+        html: `<div style="background:${bg};color:#fff;font-size:11px;font-weight:800;padding:4px 9px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.28);white-space:nowrap;">${
+          qty > 0 ? `${qty} left` : 'Out'
+        } • ${ph.distanceKm}km</div>`,
+        iconAnchor: [40, 14],
+      });
+
+      const marker = L.marker([ph.lat, ph.lng], { icon }).addTo(layer);
+      marker.on('click', () => setSelectedPharmacyId(ph.id));
+      marker.bindPopup(
+        `<strong>${ph.name}</strong><br/>${selectedMedicine}: <b>${qty} ${item?.unit ?? ''}</b> (${ph.distanceKm} km)`
+      );
+    });
+  }, [activeTab, offlineMode, userCoords, radiusKm, selectedMedicine, selectedPharmacyId, reservedHolds, dynamicPharmacies]);
 
   useEffect(() => {
-    if (
-      matchingBloodBanks.length > 0 &&
-      !matchingBloodBanks.some((b) => b.id === selectedBloodNode.id)
-    ) {
-      setSelectedBloodNode(matchingBloodBanks[0]);
-    }
-  }, [selectedBloodComponent]);
+    return () => {
+      if (leafletMapRef.current) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
+        markersLayerRef.current = null;
+      }
+    };
+  }, [activeTab, offlineMode]);
 
   const allFiveTestsVerified = SAFE_BLOOD_5_TESTS.every((t) => checkedScreeningTests[t.id]);
 
@@ -140,48 +309,95 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header & Sub-Tab Switcher */}
+      {/* Header + GPS Controls + Sub-Tab Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <div>
           <h2 className="text-base font-extrabold text-slate-900 sm:text-lg">
             Step 4: Live Nearby Pharmacy Stock &amp; Urgent Blood SOS
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            Reserve out-of-stock critical medicines within 2–5 km or broadcast an urgent screened blood request.
+            Active Center: <strong className="text-teal-800">{userCoords.label}</strong>
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setActiveTab('stock')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
-              activeTab === 'stock'
-                ? 'bg-teal-700 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+            onClick={requestLiveLocation}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-teal-600 bg-teal-50 px-3 py-2 text-xs font-extrabold text-teal-800 hover:bg-teal-100"
           >
-            <MapPin className="h-3.5 w-3.5" />
-            <span>Nearby Medicine Stock</span>
+            <LocateFixed className="h-3.5 w-3.5" />
+            <span>
+              {gpsStatus === 'locating'
+                ? 'Detecting GPS...'
+                : gpsStatus === 'live'
+                ? 'Live GPS Active'
+                : 'Use My Live GPS'}
+            </span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('blood')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
-              activeTab === 'blood'
-                ? 'bg-rose-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+
+          <select
+            value={
+              LOCATION_PRESETS.find(
+                (p) => Math.abs(p.lat - userCoords.lat) < 0.0001
+              )?.id ?? 'custom'
+            }
+            onChange={(e) => {
+              const found = LOCATION_PRESETS.find((p) => p.id === e.target.value);
+              if (found) {
+                setUserCoords({ lat: found.lat, lng: found.lng, label: found.label });
+                setGpsStatus('idle');
+              }
+            }}
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
           >
-            <Droplets className="h-3.5 w-3.5" />
-            <span>Urgent Blood SOS</span>
-          </button>
+            {gpsStatus === 'live' && <option value="custom">My Live GPS Location</option>}
+            {LOCATION_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('stock')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
+                activeTab === 'stock'
+                  ? 'bg-teal-700 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              <span>Medicine Stock</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('blood')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-extrabold transition ${
+                activeTab === 'blood'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Droplets className="h-3.5 w-3.5" />
+              <span>Urgent Blood SOS</span>
+            </button>
+          </div>
         </div>
       </div>
 
+      {gpsStatus === 'denied' && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          Browser location permission was blocked or unavailable — showing coordinates for{' '}
+          <strong>{userCoords.label}</strong>. You can allow GPS in your browser or choose another Dhaka hub above.
+        </div>
+      )}
+
       {activeTab === 'stock' ? (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Interactive Map + Filters */}
+          {/* Real Interactive Leaflet Map */}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
@@ -214,99 +430,29 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
               </div>
             </div>
 
-            <div className="relative h-[340px] w-full overflow-hidden rounded-xl border border-slate-200 bg-[#edf5f3]">
-              <svg viewBox="0 0 100 100" className="absolute inset-0 h-full w-full" preserveAspectRatio="none">
-                <defs>
-                  <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse">
-                    <path d="M 10 0 L 0 0 0 10" fill="none" stroke="#cbd5e1" strokeWidth="0.25" />
-                  </pattern>
-                </defs>
-                <rect width="100" height="100" fill="url(#grid)" />
-                <path
-                  d="M 10 85 Q 35 65 55 58 T 90 25"
-                  fill="none"
-                  stroke="#99f6e4"
-                  strokeWidth="4.5"
-                  opacity="0.7"
-                />
-                <path d="M 48 0 L 54 100" stroke="#ffffff" strokeWidth="2.4" />
-                <path d="M 0 48 L 100 32" stroke="#ffffff" strokeWidth="1.8" />
-                <path d="M 18 15 L 82 82" stroke="#ffffff" strokeWidth="1.3" strokeDasharray="2 1" />
-                <circle
-                  cx="50"
-                  cy="50"
-                  r={radiusKm * 10}
-                  fill="rgba(13, 148, 136, 0.08)"
-                  stroke="#0d9488"
-                  strokeWidth="0.5"
-                  strokeDasharray="1.5 1.5"
-                />
-              </svg>
-
-              <span className="absolute left-3 top-2 rounded bg-white/90 px-2 py-0.5 text-[11px] font-bold text-slate-600 shadow-sm">
-                Merul Badda → Gulshan → Rampura ({radiusKm.toFixed(1)} km)
-              </span>
-
-              <div
-                style={{ left: '50%', top: '50%' }}
-                className="absolute -translate-x-1/2 -translate-y-1/2"
-              >
-                <div className="relative flex flex-col items-center">
-                  <span className="animate-pulse-ring absolute h-8 w-8 rounded-full bg-slate-900/40" />
-                  <div className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-[10px] font-bold text-white shadow">
-                    YOU
-                  </div>
-                  <span className="mt-0.5 whitespace-nowrap rounded bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
-                    Your Pharmacy
-                  </span>
-                </div>
+            {offlineMode ? (
+              <div className="flex h-[380px] items-center justify-center rounded-xl border border-amber-200 bg-amber-50 p-6 text-center text-xs text-amber-900">
+                Offline Cache Mode enabled — interactive street map tiles paused. Cached pharmacy inventory list remains active on the right.
               </div>
-
-              {MOCK_PHARMACIES.filter((p) => p.id !== 'ph-current').map((ph) => {
-                const item = ph.inventory[selectedMedicine];
-                const reservedQty = reservedHolds[`${ph.id}:${selectedMedicine}`]?.qty ?? 0;
-                const qty = Math.max(0, (item?.qty ?? 0) - reservedQty);
-                const inRange = ph.distanceKm <= radiusKm;
-                const isSelected = selectedPharmacy.id === ph.id;
-
-                return (
-                  <button
-                    key={ph.id}
-                    type="button"
-                    onClick={() => setSelectedPharmacy(ph)}
-                    style={{ left: `${ph.mapX}%`, top: `${ph.mapY}%` }}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 transition-transform ${
-                      isSelected ? 'z-20 scale-110' : 'z-10 hover:scale-105'
-                    } ${!inRange ? 'opacity-40' : ''}`}
-                  >
-                    <div
-                      className={`flex items-center gap-1 whitespace-nowrap rounded-full border-2 border-white px-2.5 py-1 text-[10px] font-extrabold shadow-md ${
-                        qty > 0
-                          ? isSelected
-                            ? 'bg-emerald-700 text-white ring-2 ring-emerald-400'
-                            : 'bg-teal-600 text-white'
-                          : 'bg-slate-400 text-white'
-                      }`}
-                    >
-                      <span>{qty > 0 ? `${qty} left` : 'Out'}</span>
-                      <span className="font-mono text-[9px] opacity-90">{ph.distanceKm} km</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            ) : (
+              <div
+                ref={mapContainerRef}
+                className="h-[380px] w-full overflow-hidden rounded-xl border border-slate-200"
+              />
+            )}
 
             <p className="mt-3 text-xs text-slate-600">
               Showing <strong>{matchingPharmacies.length} pharmacies</strong> holding{' '}
-              <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km.
+              <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km of{' '}
+              <strong>{userCoords.label}</strong>.
             </p>
           </div>
 
-          {/* Right List + Live Reserve Countdown */}
+          {/* Right List */}
           <div className="space-y-3 lg:col-span-5">
             {matchingPharmacies.length === 0 ? (
               <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-xs text-amber-900">
-                No pharmacies hold <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km. Try increasing radius to 5.0 km.
+                No pharmacies hold <strong>{selectedMedicine}</strong> within {radiusKm.toFixed(1)} km. Increase radius to 5.0 km.
               </div>
             ) : (
               matchingPharmacies.map((ph) => {
@@ -318,9 +464,9 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
                 return (
                   <div
                     key={ph.id}
-                    onClick={() => setSelectedPharmacy(ph)}
+                    onClick={() => setSelectedPharmacyId(ph.id)}
                     className={`cursor-pointer rounded-2xl border bg-white p-4 shadow-sm transition ${
-                      selectedPharmacy.id === ph.id
+                      selectedPharmacyId === ph.id
                         ? 'border-teal-600 ring-2 ring-teal-500/20'
                         : 'border-slate-200 hover:border-teal-300'
                     }`}
@@ -336,7 +482,7 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
                           )}
                         </div>
                         <p className="mt-0.5 text-xs text-slate-500">
-                          {ph.area} • {ph.openHours}
+                          {ph.openHours} • {ph.dgdaLicense}
                         </p>
                       </div>
                       <div className="shrink-0 text-right">
@@ -390,15 +536,9 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
                       )}
                     </div>
 
-                    {item.shortExpiryAlert && (
-                      <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900">
-                        Short-Expiry Alert: {item.shortExpiryAlert}
-                      </p>
-                    )}
-
                     {reserved && (
                       <p className="mt-2 text-[11px] font-semibold text-emerald-800">
-                        Stock held for 30 minutes • Pickup/runner alert sent to {ph.phoneMask}
+                        Held for 30 minutes • Pickup alert sent to {ph.phoneMask}
                       </p>
                     )}
                   </div>
@@ -408,7 +548,7 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
           </div>
         </div>
       ) : (
-        /* Urgent Blood SOS Bridge */
+        /* Urgent Blood SOS */
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
@@ -417,7 +557,7 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
                   Urgent Blood &amp; Platelet SOS Broadcaster
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Locate screened units at nearby blood banks and voluntary donor clusters.
+                  Distances calculated dynamically from {userCoords.label}.
                 </p>
               </div>
               <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800">
@@ -458,7 +598,7 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
                   <div
                     key={bb.id}
                     onClick={() => {
-                      setSelectedBloodNode(bb);
+                      setSelectedBloodId(bb.id);
                       setSosBroadcasted(false);
                     }}
                     className={`cursor-pointer rounded-xl border p-3.5 transition ${
@@ -476,7 +616,7 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs text-slate-500">
-                          {bb.area} • {bb.lastScreenedAt}
+                          {bb.lastScreenedAt}
                         </p>
                       </div>
                       <div className="shrink-0 text-right">
