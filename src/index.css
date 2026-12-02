@@ -55,3 +55,11 @@
   z-index: 10;
 }
 
+.ogm-map-pin {
+  background: transparent;
+  border: none;
+  width: auto !important;
+  height: auto !important;
+}
+
+

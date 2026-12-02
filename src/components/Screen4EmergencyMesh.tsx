@@ -243,9 +243,10 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
 
     // User location pin
     const youIcon = L.divIcon({
-      className: '',
-      html: `<div style="background:#0f172a;color:#fff;font-size:11px;font-weight:800;padding:4px 9px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:nowrap;">YOU</div>`,
-      iconAnchor: [20, 14],
+      className: 'ogm-map-pin',
+      html: `<div style="display:inline-block;background:#0f172a;color:#fff;font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.3);white-space:nowrap;">YOU</div>`,
+      iconSize: [48, 26],
+      iconAnchor: [24, 13],
     });
     L.marker([userCoords.lat, userCoords.lng], { icon: youIcon })
       .bindPopup(`<strong>Your Location</strong><br/>${userCoords.label}`)
@@ -261,11 +262,12 @@ export const Screen4EmergencyMesh: React.FC<Screen4EmergencyMeshProps> = ({
       const bg = qty > 0 && inRange ? (isSelected ? '#047857' : '#0d9488') : '#64748b';
 
       const icon = L.divIcon({
-        className: '',
-        html: `<div style="background:${bg};color:#fff;font-size:11px;font-weight:800;padding:4px 9px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.28);white-space:nowrap;">${
+        className: 'ogm-map-pin',
+        html: `<div style="display:inline-block;background:${bg};color:#fff;font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.28);white-space:nowrap;">${
           qty > 0 ? `${qty} left` : 'Out'
-        } • ${ph.distanceKm}km</div>`,
-        iconAnchor: [40, 14],
+        } • ${ph.distanceKm} km</div>`,
+        iconSize: [108, 26],
+        iconAnchor: [54, 13],
       });
 
       const marker = L.marker([ph.lat, ph.lng], { icon }).addTo(layer);
