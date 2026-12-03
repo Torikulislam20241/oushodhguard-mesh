@@ -99,10 +99,11 @@ To avoid thin LLM-wrapper penalties and eliminate clinical hallucination, percep
 
 ## Mandatory AI, Model, Dataset & Third-Party Disclosure Table (Section 7.2)
 
-### 1. AI Coding Assistants Used (Round 1)
+### 1. AI Coding Assistants & Media Synthesis Tools Used (Round 1)
 | Tool / Assistant | Exact Scope in Round 1 |
 |---|---|
-| **Google Gemini / Antigravity Agent** | Used to scaffold the Round 1 static React + TypeScript + Tailwind frontend prototype, local mock fixtures, and documentation. **Zero** backend, database, or ML code was generated or committed. |
+| **Google Gemini / Antigravity Agent** | Assisted with Round 1 static React + TypeScript + Tailwind frontend UI prototyping, local mock fixtures, PDF deck layout scripting, and documentation. **Zero** backend, database, or ML code was generated or committed. |
+| **Microsoft Edge Neural TTS (`edge-tts` / `bn-BD-NabanitaNeural`)** | Used offline at build time to synthesize the static Bangladeshi Bangla voice MP3 guides stored in `public/audio/` (clearly labeled as static audio assets; zero runtime TTS API calls). |
 
 ### 2. Planned Open-Weight Models & Open Datasets (For Dec 11–20 Build Sprint)
 | Component | Resource / Dataset / Model | Scale & Provenance | License & Disclosure Terms |
@@ -125,6 +126,13 @@ To avoid thin LLM-wrapper penalties and eliminate clinical hallucination, percep
 | `leaflet` | `^1.9.4` | BSD-2-Clause | Interactive OpenStreetMap pharmacy & GPS map UI |
 | `qrcode` | `^1.5.4` | MIT | Client-side ISO-18004 scannable QR dosage slip |
 | `typescript` | `^5.7.2` | Apache-2.0 | Static type safety |
+
+### 4. Browser APIs & Public Map Tile Services (Round 1 — Zero Private API Keys)
+| Service / Browser API | License / Terms | Purpose |
+|---|---|---|
+| **OpenStreetMap Raster Tiles** (`tile.openstreetmap.org`) | ODbL | Public street map tiles inside Leaflet (`Screen4EmergencyMesh.tsx`) |
+| **Google Fonts** (`Plus Jakarta Sans`, `Noto Sans Bengali`, `JetBrains Mono`) | SIL Open Font License | Bilingual English & Bangla typography |
+| **Browser Geolocation, Canvas 2D & Web Speech APIs** | W3C Web Standards | Local GPS centering, on-device pixel PII blurring, and dynamic dose audio fallback |
 
 ---
 
