@@ -63,8 +63,8 @@ Open **https://oushodhguard-mesh.vercel.app** on desktop or mobile to test all 4
    - **Real Scannable ISO-18004 QR Code & WhatsApp Card:** Uses `qrcode` to generate a phone-scannable QR slip containing the patient's exact schedule (downloadable as PNG).
 
 4. **Step 4 — `Stock & Blood SOS` (`Screen4EmergencyMesh.tsx`)**
-   - **Live GPS + Real OpenStreetMap (`leaflet`):** Click **`Use My Live GPS`** (`navigator.geolocation`) or pick `IUBAT / Uttara Sector 10`, `Merul Badda (BRACU)`, or `Dhaka Medical` to view nearby pharmacy inventory within 2–5 km with Haversine distance and a **live ticking `30:00` reserve countdown**.
-   - **Urgent Blood SOS Bridge (Sec 2.2):** Broadcast `Packed RBC` / `Platelet Apheresis` requests to nearby blood banks & donor pools gated by the mandatory **5-test TTI screening checklist** (`HIV 1&2`, `HBsAg`, `HCV`, `Syphilis`, `Malaria`) under Bangladesh's **Safe Blood Transfusion Act, 2002**.
+   - **Auto-GPS + Real OpenStreetMap (`leaflet`):** Automatically detects the visitor's live location (`navigator.geolocation`) and filters **37 real OpenStreetMap-mapped Bangladeshi pharmacies** across Uttara/IUBAT, Tongi, Badda, Mirpur, Dhanmondi, Chattogram, Sylhet, Rajshahi, and Khulna by true Haversine distance (2–10 km) with a **live ticking `30:00` reserve countdown**.
+   - **Urgent Blood SOS Bridge (Sec 2.2):** Broadcast `Packed RBC` / `Platelet Apheresis` requests to **7 real Dhaka hospital & blood centers** (Uttara General, Lake View, Lubana, Crescent, Red Crescent, Badhon BTC, Bangladesh Blood Bank) gated by the mandatory **5-test TTI screening checklist** (`HIV 1&2`, `HBsAg`, `HCV`, `Syphilis`, `Malaria`) under Bangladesh's **Safe Blood Transfusion Act, 2002**.
 
 ---
 

@@ -83,6 +83,8 @@ export interface PharmacyStockNode {
   id: string;
   name: string;
   area: string;
+  lat: number;
+  lng: number;
   distanceKm: number;
   etaMinutes: number;
   dgdaLicense: string;
@@ -109,6 +111,8 @@ export interface BloodBankNode {
   name: string;
   type: 'Licensed Blood Bank' | 'Hospital Transfusion Unit' | 'Verified Donor Cluster';
   area: string;
+  lat: number;
+  lng: number;
   distanceKm: number;
   responseEtaMin: number;
   mapX: number;
