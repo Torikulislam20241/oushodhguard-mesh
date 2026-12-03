@@ -113,7 +113,7 @@ To avoid thin LLM-wrapper penalties and eliminate clinical hallucination, percep
 | **BD Drug Master Catalog** | MedEx Bangladesh Medicine Dataset (`Kaggle` / `nbakh16/pharma-market-analysis-bd`) | 21,712 brands, 1,711 generics, unit MRP in BDT | Research snapshot; live **DGDA Allopathic Drug Database** sync planned in production |
 | **Interaction Graph** | **DDInter 2.0** (`ddinter2.scbdd.com`, *Nucleic Acids Research* 2025) | 302,516 DDIs across 2,290 drugs, 3,300 drug-disease rules (472 diseases), 430 drug-food mechanisms | Open CSV download by ATC; zero LLM calls |
 | **Antibiotic Stewardship** | **WHO AWaRe Classification 2025** (`WHO Ref B09489`, Sep 2025) | Access / Watch / Reserve classification linked to 2030 ≥70% Access goal | Official WHO public technical reference |
-| **Bangla Audio Accessibility** | Browser Web Speech API (`bn-BD`) / Planned local Bangla TTS | Spoken `সকাল–দুপুর–রাত` dosage instructions | Standard Web Speech API in Round 1 UI |
+| **Bangla Audio Accessibility** | Static `bn-BD-NabanitaNeural` MP3 assets (`public/audio/`) + Web Speech API (`bn-BD` / bilingual fallback) | Spoken `সকাল–দুপুর–রাত` dosage guidance | Pre-rendered static UI audio assets (AI-synthesized voice disclosed; zero runtime TTS API) |
 
 ### 3. Round 1 Frontend Open-Source Libraries (`package.json`)
 | Library | Version | License | Purpose |
