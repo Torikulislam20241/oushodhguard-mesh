@@ -104,6 +104,7 @@ To avoid thin LLM-wrapper penalties and eliminate clinical hallucination, percep
 |---|---|
 | **Google Gemini / Antigravity Agent** | Assisted with Round 1 static React + TypeScript + Tailwind frontend UI prototyping, local mock fixtures, PDF deck layout scripting, and documentation. **Zero** backend, database, or ML code was generated or committed. |
 | **Microsoft Edge Neural TTS (`edge-tts` / `bn-BD-NabanitaNeural`)** | Used offline at build time to synthesize the static Bangladeshi Bangla voice MP3 guides stored in `public/audio/` (clearly labeled as static audio assets; zero runtime TTS API calls). |
+| **Kokoro TTS & Anthropic Claude (Pitch Video Media)** | Used to synthesize the English AI voiceover (`AI Voiceover: Kokoro TTS` labeled on every video frame) and render slides/mockups for the 3-minute Round 1 YouTube pitch video. |
 
 ### 2. Planned Open-Weight Models & Open Datasets (For Dec 11–20 Build Sprint)
 | Component | Resource / Dataset / Model | Scale & Provenance | License & Disclosure Terms |
