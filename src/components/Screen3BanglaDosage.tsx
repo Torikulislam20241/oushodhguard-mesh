@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Volume2,
@@ -30,24 +30,58 @@ const bnDigit = (n: number) => {
     .join('');
 };
 
-const TOTAL_AUDIO_SECONDS = 20;
+const formatTime = (sec: number) => {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+};
 
 export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
   scenario,
   switchedGenerics,
   onProceedToMesh,
 }) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const speechTimerRef = useRef<number | null>(null);
+  const cancelledRef = useRef<boolean>(false);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(20);
+  const [audioStatusNote, setAudioStatusNote] = useState<string>('Native bn-BD Voice Ready');
   const [shareModalType, setShareModalType] = useState<'whatsapp' | 'qr' | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [voicesReady, setVoicesReady] = useState<SpeechSynthesisVoice[]>([]);
 
   const getActiveBrand = (line: PrescriptionScenario['lines'][number]) =>
     switchedGenerics[line.id] && line.genericAlternative
       ? line.genericAlternative.brandName
       : line.resolvedBrand;
 
-  // Generate a REAL scannable ISO QR code whenever modal opens or lines change
+  // Determine static MP3 track for the 3 core scenarios
+  const staticAudioSrc = (() => {
+    if (scenario.id === 'rx-poly-ddi') {
+      const hasSwitched = switchedGenerics['line-3'] || switchedGenerics['line-4'];
+      return hasSwitched ? '/audio/rx-poly-ddi-generic.mp3' : '/audio/rx-poly-ddi.mp3';
+    }
+    if (scenario.id === 'rx-dengue-insulin') return '/audio/rx-dengue-insulin.mp3';
+    if (scenario.id === 'rx-nonrx-antibiotic') return '/audio/rx-nonrx-antibiotic.mp3';
+    return null;
+  })();
+
+  // Load SpeechSynthesis voices asynchronously
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const syncVoices = () => setVoicesReady(window.speechSynthesis.getVoices());
+    syncVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', syncVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener('voiceschanged', syncVoices);
+    };
+  }, []);
+
+  // Generate real ISO-18004 scannable QR code
   useEffect(() => {
     const summaryLines = scenario.lines.map(
       (l) =>
@@ -56,84 +90,151 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
     const payload = [
       `OushodhGuard Mesh Rx (${scenario.rxDate})`,
       ...summaryLines,
-      'Note: Confirm with pharmacist before use.',
+      'Confirm with pharmacist before dispensing.',
     ].join('\n');
 
     QRCode.toDataURL(payload, {
       width: 320,
       margin: 2,
       errorCorrectionLevel: 'M',
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
+      color: { dark: '#0f172a', light: '#ffffff' },
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
   }, [scenario, switchedGenerics]);
 
-  useEffect(() => {
-    setIsPlaying(false);
-    setElapsedSec(0);
+  const stopAllAudio = () => {
+    cancelledRef.current = true;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    if (speechTimerRef.current) {
+      window.clearInterval(speechTimerRef.current);
+      speechTimerRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-  }, [scenario.id]);
+    setIsPlaying(false);
+    setElapsedSec(0);
+  };
 
   useEffect(() => {
-    if (!isPlaying) return;
-    const interval = setInterval(() => {
-      setElapsedSec((prev) => {
-        if (prev + 0.5 >= TOTAL_AUDIO_SECONDS) {
-          setIsPlaying(false);
-          return 0;
-        }
-        return prev + 0.5;
-      });
-    }, 500);
+    stopAllAudio();
+    setAudioStatusNote(staticAudioSrc ? 'Native bn-BD Voice Ready' : 'Dynamic Voice Guide Ready');
+    return () => stopAllAudio();
+  }, [scenario.id, staticAudioSrc]);
 
-    return () => clearInterval(interval);
-  }, [isPlaying]);
-
-  useEffect(() => {
-    return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, []);
-
-  const toggleBanglaAudio = () => {
-    if (isPlaying) {
-      setIsPlaying(false);
-      setElapsedSec(0);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+  const speakCustomWithFallback = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setAudioStatusNote('Audio playback unavailable in this browser');
       return;
     }
 
-    setElapsedSec(0.5);
+    const voices = window.speechSynthesis.getVoices().length
+      ? window.speechSynthesis.getVoices()
+      : voicesReady;
+
+    const bnVoice = voices.find((v) => {
+      const lang = v.lang.toLowerCase();
+      const name = v.name.toLowerCase();
+      return (
+        lang.startsWith('bn') ||
+        name.includes('bengali') ||
+        name.includes('bangla') ||
+        name.includes('বাংলা')
+      );
+    });
+
+    cancelledRef.current = false;
+    window.speechSynthesis.cancel();
+
+    // Build chunks: native Bangla if bn voice installed; clear spoken bilingual fallback otherwise
+    const chunks: string[] = bnVoice
+      ? scenario.banglaAudioScript
+          .split(/[।?!]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : scenario.lines.map((l) => {
+          const parts: string[] = [];
+          if (l.dosage.morning > 0) parts.push(`${l.dosage.morning} in morning`);
+          if (l.dosage.noon > 0) parts.push(`${l.dosage.noon} at noon`);
+          if (l.dosage.night > 0) parts.push(`${l.dosage.night} at night`);
+          const sched = parts.join(', ') || 'as advised by physician';
+          return `${getActiveBrand(l)}: take ${sched}, ${l.dosage.mealRuleEn}, for ${l.dosage.durationDays} days.`;
+        });
+
+    if (!bnVoice && chunks.length > 0) {
+      chunks.unshift('OushodhGuard patient dose schedule.');
+      setAudioStatusNote('OS lacks Bangla voice — speaking clear bilingual dose guide');
+    } else {
+      setAudioStatusNote('Speaking in Bangla (bn-BD)');
+    }
+
+    setDurationSec(Math.max(8, chunks.length * 4));
+    setElapsedSec(0);
     setIsPlaying(true);
 
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(scenario.banglaAudioScript);
-      utterance.lang = 'bn-BD';
-      utterance.rate = 0.94;
-      const voices = window.speechSynthesis.getVoices();
-      const bnVoice = voices.find((v) => v.lang.toLowerCase().startsWith('bn'));
-      if (bnVoice) utterance.voice = bnVoice;
-      utterance.onend = () => {
-        setIsPlaying(false);
-        setElapsedSec(0);
+    speechTimerRef.current = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 0.5);
+    }, 500);
+
+    // 60ms delay after cancel() prevents Chromium synchronous speechSynthesis hang
+    window.setTimeout(() => {
+      if (cancelledRef.current) return;
+      let idx = 0;
+
+      const speakNext = () => {
+        if (cancelledRef.current || idx >= chunks.length) {
+          stopAllAudio();
+          return;
+        }
+        const utt = new SpeechSynthesisUtterance(chunks[idx]);
+        if (bnVoice) {
+          utt.voice = bnVoice;
+          utt.lang = bnVoice.lang;
+          utt.rate = 0.94;
+        } else {
+          const enVoice = voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+          if (enVoice) utt.voice = enVoice;
+          utt.lang = enVoice?.lang ?? 'en-US';
+          utt.rate = 0.96;
+        }
+        utt.onend = () => {
+          idx += 1;
+          speakNext();
+        };
+        utt.onerror = () => {
+          idx += 1;
+          speakNext();
+        };
+        window.speechSynthesis.speak(utt);
       };
+
+      speakNext();
+    }, 60);
+  };
+
+  const toggleBanglaAudio = async () => {
+    if (isPlaying) {
+      stopAllAudio();
+      return;
+    }
+
+    if (staticAudioSrc && audioRef.current) {
       try {
-        window.speechSynthesis.speak(utterance);
+        audioRef.current.currentTime = 0;
+        setAudioStatusNote('Playing Native Bangla Voice (bn-BD)');
+        await audioRef.current.play();
+        setIsPlaying(true);
+        return;
       } catch {
-        // Fallback visual timer runs cleanly
+        // Fall through to Web Speech synthesis if audio element fails
       }
     }
+
+    speakCustomWithFallback();
   };
 
   const handleDownloadQr = () => {
@@ -144,11 +245,35 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
     a.click();
   };
 
-  const progressPct = Math.min(100, Math.round((elapsedSec / TOTAL_AUDIO_SECONDS) * 100));
-  const formattedSec = `00:${String(Math.floor(elapsedSec)).padStart(2, '0')}`;
+  const progressPct = durationSec > 0 ? Math.min(100, Math.round((elapsedSec / durationSec) * 100)) : 0;
 
   return (
     <div className="space-y-5">
+      {/* Hidden native HTML5 Audio Element for crystal-clear bn-BD playback */}
+      {staticAudioSrc && (
+        <audio
+          ref={audioRef}
+          src={staticAudioSrc}
+          preload="metadata"
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDurationSec(Math.round(d));
+          }}
+          onTimeUpdate={(e) => {
+            setElapsedSec(e.currentTarget.currentTime);
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDurationSec(Math.round(d));
+          }}
+          onEnded={() => {
+            setIsPlaying(false);
+            setElapsedSec(0);
+          }}
+          onError={() => {
+            setIsPlaying(false);
+          }}
+        />
+      )}
+
       {/* Bangla Voice Player Card */}
       <div className="rounded-2xl bg-gradient-to-r from-teal-800 via-teal-700 to-emerald-700 p-5 text-white shadow-md">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -196,7 +321,7 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
         </div>
 
         <div className="mt-4 rounded-xl bg-slate-950/35 p-3.5 ring-1 ring-white/15">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex h-6 items-center gap-1">
               {[0.5, 0.9, 0.6, 1, 0.7, 0.85, 0.4, 0.95, 0.65, 0.8, 0.5, 0.9].map((h, i) => (
                 <span
@@ -211,7 +336,7 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
                 />
               ))}
             </div>
-            <div className="flex-1">
+            <div className="min-w-[140px] flex-1">
               <div className="h-2 w-full overflow-hidden rounded-full bg-white/20">
                 <div
                   className="h-full rounded-full bg-amber-300 transition-all duration-300"
@@ -219,8 +344,11 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
                 />
               </div>
             </div>
+            <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-teal-100">
+              {audioStatusNote}
+            </span>
             <span className="font-mono text-xs font-semibold text-teal-100">
-              {formattedSec} / 00:{TOTAL_AUDIO_SECONDS}
+              {formatTime(elapsedSec)} / {formatTime(durationSec)}
             </span>
           </div>
           <p className="mt-2.5 font-bangla text-xs leading-relaxed text-teal-50">
@@ -338,7 +466,7 @@ export const Screen3BanglaDosage: React.FC<Screen3BanglaDosageProps> = ({
         </button>
       </div>
 
-      {/* Share Modal (with REAL Phone-Scannable QR Code) */}
+      {/* Share Modal */}
       {shareModalType && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">

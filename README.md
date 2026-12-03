@@ -136,6 +136,7 @@ oushodhguard-mesh/
 ├── LICENSE                              # MIT License (Team Nural Nexus retains 100% product IP)
 ├── README.md                            # Architecture, compliance & Section 7.2 disclosures
 ├── package.json                         # Frontend-only dependencies
+├── public/audio/                        # Pre-rendered static bn-BD Bangla voice MP3 assets
 └── src/
     ├── App.tsx                          # Multi-screen state, live custom Rx builder & audit state
     ├── types.ts                         # TypeScript interfaces
