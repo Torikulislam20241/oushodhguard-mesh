@@ -11,7 +11,7 @@
 | Team Member | Role | University & Dept. | GitHub |
 |---|---|---|---|
 | **Torikul Islam Naeem** | Team Leader • Architecture & Frontend | IUBAT • CSE | [@Torikulislam20241](https://github.com/Torikulislam20241) |
-| **Nazmul Huda** | Member 2 • UI Systems & Mapping | IUBAT • CSE | *Team Roster #2* |
+| **Nazmul Huda** | Member 2 • UI Systems & Mapping | IUBAT • CSE | [@nazzmullxd] |
 | **Md Marajus Salehin Anim** | Member 3 • Clinical Data & Validation | IUBAT • CSE | *Team Roster #3* |
 
 ---
